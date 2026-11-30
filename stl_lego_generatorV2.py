@@ -10,13 +10,14 @@ from instruction_service import generate_instruction_pdf
 
 # ================= USER SETTINGS =================
 MODELS_DIR = "stl_files" # directory of .stl files
-STL_FILE = "cup.stl"   # Put your .stl file in the same folder and type its name here
+STL_FILE = "Trophy_2.stl"   # Put your .stl file in the same folder and type its name here
 TARGET_SIZE = 24       # Longest side in LEGO studs (keep between 12 and 24 for fast preview). smaller values have less bricks and less details.
 ROTATE_X_90 = False      # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True # Create instruction PDF using instruction_service.py
 STAGGER_SEAMS = True     # Rule 5: Prioritize cross-layer seam bridging (running bond)
 ENFORCE_SYMMETRY = True   # Rule 6: Mirror placements automatically on symmetric models
 SYMMETRY_THRESHOLD = 0.95 # Min voxel overlap (0.0–1.0) to treat an axis as symmetric
+FIX_FLOATING_BRICKS = True   # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
 # =================================================
 
 start_time = time.perf_counter()
@@ -170,7 +171,39 @@ def get_symmetric_group(x, y, bw, bh, cells, verts, nx, ny, sym_x, sym_y):
 
     return group, used_cells
 
+def prune_detached_voxels(vox_matrix):
+    """Keeps only voxels 6-connected (face-adjacent) to the base layer z = 0."""
+    nx, ny, nz = vox_matrix.shape
+    visited = np.zeros_like(vox_matrix, dtype=bool)
+    q = deque()
+
+    for x in range(nx):
+        for y in range(ny):
+            if vox_matrix[x, y, 0]:
+                visited[x, y, 0] = True
+                q.append((x, y, 0))
+
+    if not q:
+        return vox_matrix, 0
+
+    while q:
+        cx, cy, cz = q.popleft()
+        for dx, dy, dz in ((1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)):
+            nx_, ny_, nz_ = cx + dx, cy + dy, cz + dz
+            if 0 <= nx_ < nx and 0 <= ny_ < ny and 0 <= nz_ < nz:
+                if vox_matrix[nx_, ny_, nz_] and not visited[nx_, ny_, nz_]:
+                    visited[nx_, ny_, nz_] = True
+                    q.append((nx_, ny_, nz_))
+
+    pruned = int(np.count_nonzero(vox_matrix) - np.count_nonzero(visited))
+    return visited, pruned
+
 # 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
+pruned_voxels = 0
+if FIX_FLOATING_BRICKS:
+    matrix, pruned_voxels = prune_detached_voxels(matrix)
+    total_raw_voxels = int(np.count_nonzero(matrix))
+
 sym_x_score = axis_symmetry_score(matrix, axis=0)
 sym_y_score = axis_symmetry_score(matrix, axis=1)
 sym_x = ENFORCE_SYMMETRY and (sym_x_score >= SYMMETRY_THRESHOLD)
@@ -179,29 +212,53 @@ sym_y = ENFORCE_SYMMETRY and (sym_y_score >= SYMMETRY_THRESHOLD)
 raw_bricks = []
 brick_id_grid = np.full((nx, ny, nz), -1, dtype=int)
 bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
+anchored_overhang_bricks = 0
 
 for z in range(nz):
     layer = matrix[:, :, z].copy()
     brick_priority = EVEN_BRICKS if z % 2 == 0 else ODD_BRICKS
     reverse_scan = STAGGER_SEAMS and (z % 2 == 1)
 
-    # Pass tuple: (use_symmetry, require_bridge, avoid_orphans)
+    has_below = matrix[:, :, z - 1] if z > 0 else np.ones((nx, ny), dtype=bool)
+    has_above = matrix[:, :, z + 1] if z + 1 < nz else np.zeros((nx, ny), dtype=bool)
+    vert_supported = has_below | has_above
+    risk_mask = (
+        (layer & (~vert_supported))
+        if (FIX_FLOATING_BRICKS and z > 0)
+        else np.zeros((nx, ny), dtype=bool)
+    )
+
+    # Pass tuple: (use_symmetry, anchor_mode, require_bridge, avoid_orphans)
     pass_plan = []
+    if FIX_FLOATING_BRICKS and z > 0:
+        if sym_x or sym_y:
+            pass_plan.extend([
+                (True, "stable", False, True),
+                (True, "any",    False, True),
+            ])
+        pass_plan.extend([
+            (False, "stable", False, True),
+            (False, "any",    False, True),
+            (False, "any",    False, False),
+        ])
+
     if sym_x or sym_y:
         if STAGGER_SEAMS and z > 0:
-            pass_plan.append((True, True, True))
-        pass_plan.extend([(True, False, True), (True, False, False)])
+            pass_plan.append((True, None, True, True))
+        pass_plan.extend([(True, None, False, True), (True, None, False, False)])
 
     if STAGGER_SEAMS and z > 0:
-        pass_plan.append((False, True, True))
-    pass_plan.extend([(False, False, True), (False, False, False)])
+        pass_plan.append((False, None, True, True))
+    pass_plan.extend([(False, None, False, True), (False, None, False, False)])
 
-    for use_sym, require_bridge, avoid_orphans in pass_plan:
+    for use_sym, anchor_mode, require_bridge, avoid_orphans in pass_plan:
         if not np.any(layer):
-            break  # Layer already 100% packed
+            break
+        if anchor_mode and not np.any(risk_mask):
+            continue
 
         for name, bw, bh, cells, verts, color in brick_priority:
-            if avoid_orphans and len(cells) == 1:
+            if (avoid_orphans or anchor_mode) and len(cells) == 1:
                 continue
             ox0, oy0 = cells[0]
 
@@ -226,6 +283,24 @@ for z in range(nz):
                         group = [(x, y, cells, verts)]
                         used_cells = {(x + ox, y + oy) for ox, oy in cells}
 
+                    if anchor_mode:
+                        valid_anchor = True
+                        for mx, my, m_cells, _ in group:
+                            if not any(risk_mask[mx + ox, my + oy] for ox, oy in m_cells):
+                                valid_anchor = False
+                                break
+                            if anchor_mode == "stable":
+                                below_cnt = sum(1 for ox, oy in m_cells if has_below[mx + ox, my + oy])
+                                if (below_cnt / len(m_cells)) < 0.5:
+                                    valid_anchor = False
+                                    break
+                            else:
+                                if not any(vert_supported[mx + ox, my + oy] for ox, oy in m_cells):
+                                    valid_anchor = False
+                                    break
+                        if not valid_anchor:
+                            continue
+
                     if require_bridge and not all(
                         bridges_seams(brick_id_grid, mx, my, z, m_cells)
                         for mx, my, m_cells, _ in group
@@ -241,54 +316,252 @@ for z in range(nz):
                             "cells": m_cells, "verts": m_verts, "base_color": color
                         })
                         bom_counts[name] += 1
+                        if anchor_mode:
+                            anchored_overhang_bricks += 1
                         for ox, oy in m_cells:
                             layer[mx + ox, my + oy] = False
+                            risk_mask[mx + ox, my + oy] = False
                             brick_id_grid[mx + ox, my + oy, z] = brick_id
 
-# 4B. Rule 3: Build Vertical Stud Graph & Run BFS from Ground (z = 0)
-num_bricks = len(raw_bricks)
-adj = [set() for _ in range(num_bricks)]
 
-for i, b in enumerate(raw_bricks):
-    x, y, z = b["x"], b["y"], b["z"]
-    if z + 1 < nz:
+# 4B. Rule 3: Build Vertical Stud Graph, BFS Grounding & Post-BFS Seam-Stitch Repair
+def build_brick_id_grid(bricks, nx, ny, nz):
+    grid = np.full((nx, ny, nz), -1, dtype=int)
+    for bid, b in enumerate(bricks):
+        bx, by, bz = b["x"], b["y"], b["z"]
         for ox, oy in b["cells"]:
-            above_id = brick_id_grid[x + ox, y + oy, z + 1]
-            if above_id != -1:
-                adj[i].add(above_id)
-                adj[above_id].add(i)
+            grid[bx + ox, by + oy, bz] = bid
+    return grid
 
-# BFS starting from all base-layer bricks (z == 0)
-grounded = [False] * num_bricks
-queue = deque()
-for i, b in enumerate(raw_bricks):
-    if b["z"] == 0:
-        grounded[i] = True
-        queue.append(i)
 
-while queue:
-    curr = queue.popleft()
-    for nxt in adj[curr]:
-        if not grounded[nxt]:
-            grounded[nxt] = True
-            queue.append(nxt)
+def compute_bfs_grounding(bricks, grid, nz):
+    num_b = len(bricks)
+    adj = [set() for _ in range(num_b)]
+    for i, b in enumerate(bricks):
+        bx, by, bz = b["x"], b["y"], b["z"]
+        if bz + 1 < nz:
+            for ox, oy in b["cells"]:
+                above_id = grid[bx + ox, by + oy, bz + 1]
+                if above_id != -1:
+                    adj[i].add(above_id)
+                    adj[above_id].add(i)
 
-# Group any ungrounded bricks into distinct floating islands
-ungrounded_visited = set()
-island_sizes = []
-for i in range(num_bricks):
-    if not grounded[i] and i not in ungrounded_visited:
-        q = deque([i])
-        ungrounded_visited.add(i)
-        size = 0
-        while q:
-            curr = q.popleft()
-            size += 1
-            for nxt in adj[curr]:
-                if nxt not in ungrounded_visited:
-                    ungrounded_visited.add(nxt)
-                    q.append(nxt)
-        island_sizes.append(size)
+    grounded = [False] * num_b
+    q = deque()
+    for i, b in enumerate(bricks):
+        if b["z"] == 0:
+            grounded[i] = True
+            q.append(i)
+
+    while q:
+        curr = q.popleft()
+        for nxt in adj[curr]:
+            if not grounded[nxt]:
+                grounded[nxt] = True
+                q.append(nxt)
+
+    visited = set()
+    island_sizes = []
+    for i in range(num_b):
+        if not grounded[i] and i not in visited:
+            iq = deque([i])
+            visited.add(i)
+            size = 0
+            while iq:
+                curr = iq.popleft()
+                size += 1
+                for nxt in adj[curr]:
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        iq.append(nxt)
+            island_sizes.append(size)
+
+    return adj, grounded, island_sizes
+
+
+def repack_local_patch(patch_cells, f_cells, anchor_cells, bottom_anchors, z, nx, ny, shapes):
+    """Repacks a dissolved local patch, forcing floating cells to bridge into supported anchors."""
+    min_x = min(cx for cx, _ in patch_cells)
+    max_x = max(cx for cx, _ in patch_cells)
+    min_y = min(cy for _, cy in patch_cells)
+    max_y = max(cy for _, cy in patch_cells)
+
+    sub_layer = np.zeros((nx, ny), dtype=bool)
+    for cx, cy in patch_cells:
+        sub_layer[cx, cy] = True
+
+    rem_f = set(f_cells)
+    new_bricks = []
+
+    while rem_f:
+        best_score = None
+        best_pick = None
+
+        for name, bw, bh, cells, verts, color in shapes:
+            if len(cells) == 1:
+                continue
+            for x in range(min_x, max_x - bw + 2):
+                for y in range(min_y, max_y - bh + 2):
+                    if not all(sub_layer[x + ox, y + oy] for ox, oy in cells):
+                        continue
+                    world = [(x + ox, y + oy) for ox, oy in cells]
+                    f_cov = sum(1 for c in world if c in rem_f)
+                    if f_cov == 0:
+                        continue
+                    a_cov = sum(1 for c in world if c in anchor_cells)
+                    if a_cov == 0:
+                        continue
+                    b_cov = sum(1 for c in world if c in bottom_anchors)
+                    score = (
+                        1 if (b_cov / len(cells)) >= 0.5 else 0,
+                        1 if b_cov > 0 else 0,
+                        f_cov,
+                        0 if creates_orphan(sub_layer, x, y, cells) else 1,
+                        len(cells),
+                    )
+                    if best_score is None or score > best_score:
+                        best_score = score
+                        best_pick = (name, x, y, cells, verts, color, world)
+
+        if best_pick is None:
+            return None
+
+        name, x, y, cells, verts, color, world = best_pick
+        new_bricks.append({
+            "x": x, "y": y, "z": z, "name": name,
+            "cells": cells, "verts": verts, "base_color": color
+        })
+        for cx, cy in world:
+            sub_layer[cx, cy] = False
+            rem_f.discard((cx, cy))
+
+    for req_anchor, avoid_orph in ((True, True), (True, False), (False, True), (False, False)):
+        if not np.any(sub_layer):
+            break
+        for name, bw, bh, cells, verts, color in shapes:
+            if avoid_orph and len(cells) == 1:
+                continue
+            for x in range(min_x, max_x - bw + 2):
+                for y in range(min_y, max_y - bh + 2):
+                    if not all(sub_layer[x + ox, y + oy] for ox, oy in cells):
+                        continue
+                    if req_anchor and not any((x + ox, y + oy) in anchor_cells for ox, oy in cells):
+                        continue
+                    if avoid_orph and creates_orphan(sub_layer, x, y, cells):
+                        continue
+                    new_bricks.append({
+                        "x": x, "y": y, "z": z, "name": name,
+                        "cells": cells, "verts": verts, "base_color": color
+                    })
+                    for ox, oy in cells:
+                        sub_layer[x + ox, y + oy] = False
+
+    return new_bricks
+
+
+def repair_floating_seams(raw_bricks, brick_id_grid, nx, ny, nz, even_shapes, odd_shapes):
+    """Dissolves floating bricks with grounded same-layer neighbors and stitches them across seams."""
+    repairs = 0
+    for _ in range(50):
+        _, grounded, _ = compute_bfs_grounding(raw_bricks, brick_id_grid, nz)
+        floating_ids = [i for i, g in enumerate(grounded) if not g]
+        if not floating_ids:
+            break
+
+        old_metric = (
+            len(floating_ids),
+            sum(len(raw_bricks[i]["cells"]) for i in floating_ids),
+        )
+        improved = False
+
+        for fid in floating_ids:
+            fb = raw_bricks[fid]
+            z = fb["z"]
+            if z == 0:
+                continue
+
+            layer_shapes = even_shapes if z % 2 == 0 else odd_shapes
+            f_cells = {(fb["x"] + ox, fb["y"] + oy) for ox, oy in fb["cells"]}
+            nbr_gids = set()
+            for cx, cy in f_cells:
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ax, ay = cx + dx, cy + dy
+                    if 0 <= ax < nx and 0 <= ay < ny:
+                        nb = brick_id_grid[ax, ay, z]
+                        if nb != -1 and grounded[nb]:
+                            nbr_gids.add(nb)
+
+            if not nbr_gids:
+                continue
+
+            candidate_groups = [{fid, gid} for gid in sorted(nbr_gids)]
+            if len(nbr_gids) > 1:
+                candidate_groups.append({fid} | nbr_gids)
+
+            for patch_ids in candidate_groups:
+                patch_cells = {
+                    (raw_bricks[bid]["x"] + ox, raw_bricks[bid]["y"] + oy)
+                    for bid in patch_ids
+                    for ox, oy in raw_bricks[bid]["cells"]
+                }
+                anchor_cells = set()
+                bottom_anchors = set()
+                for cx, cy in patch_cells:
+                    b_below = brick_id_grid[cx, cy, z - 1]
+                    if b_below != -1 and grounded[b_below]:
+                        anchor_cells.add((cx, cy))
+                        bottom_anchors.add((cx, cy))
+                    if z + 1 < nz:
+                        b_above = brick_id_grid[cx, cy, z + 1]
+                        if b_above != -1 and grounded[b_above]:
+                            anchor_cells.add((cx, cy))
+
+                if not anchor_cells:
+                    continue
+
+                repacked = repack_local_patch(
+                    patch_cells, f_cells, anchor_cells, bottom_anchors, z, nx, ny, layer_shapes
+                )
+                if not repacked:
+                    continue
+
+                test_bricks = [b for idx, b in enumerate(raw_bricks) if idx not in patch_ids] + repacked
+                test_grid = build_brick_id_grid(test_bricks, nx, ny, nz)
+                _, test_grounded, _ = compute_bfs_grounding(test_bricks, test_grid, nz)
+                test_float_ids = [i for i, g in enumerate(test_grounded) if not g]
+                new_metric = (
+                    len(test_float_ids),
+                    sum(len(test_bricks[i]["cells"]) for i in test_float_ids),
+                )
+
+                if new_metric < old_metric:
+                    raw_bricks = test_bricks
+                    brick_id_grid = test_grid
+                    repairs += 1
+                    improved = True
+                    break
+
+            if improved:
+                break
+
+        if not improved:
+            break
+
+    return raw_bricks, brick_id_grid, repairs
+
+
+stitched_repairs = 0
+if FIX_FLOATING_BRICKS:
+    raw_bricks, brick_id_grid, stitched_repairs = repair_floating_seams(
+        raw_bricks, brick_id_grid, nx, ny, nz, EVEN_BRICKS, ODD_BRICKS
+    )
+
+bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
+for b in raw_bricks:
+    bom_counts[b["name"]] += 1
+
+num_bricks = len(raw_bricks)
+adj, grounded, island_sizes = compute_bfs_grounding(raw_bricks, brick_id_grid, nz)
 
 # Final 4-Tier Structural Classification (keeps 6-tuple format for Section 6)
 all_bricks = []
@@ -376,6 +649,7 @@ print(f"Total merged bricks:       {total_bricks} ({100 * (1 - total_bricks / to
 print("\nGraph Connectivity & Structural Breakdown:")
 print(f"  - Grounded bricks:              {sum(grounded)} / {total_bricks} ({100 * sum(grounded) / total_bricks:.1f}%)")
 print(f"  - Disconnected islands:         {len(island_sizes)} {f'(sizes: {island_sizes})' if island_sizes else ''}")
+print(f"  - Floating auto-repair:         pruned={pruned_voxels} voxels, anchored={anchored_overhang_bricks} bricks, stitched={stitched_repairs} patches")
 print(f"  - Avg neighbor links / brick:   {avg_connections:.2f}")
 print(f"  - Cross-layer bridging (z>0):   {bridging_bricks} / {bricks_above_base} ({interlock_rate:.1f}%)")
 print(f"  - Exact un-staggered stacks:    {exact_aligned_stacks} (identical footprint over z-1)")
