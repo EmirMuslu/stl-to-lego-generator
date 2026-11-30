@@ -10,11 +10,13 @@ from instruction_service import generate_instruction_pdf
 
 # ================= USER SETTINGS =================
 MODELS_DIR = "stl_files" # directory of .stl files
-STL_FILE = "cup_p.stl"   # Put your .stl file in the same folder and type its name here
+STL_FILE = "cup.stl"   # Put your .stl file in the same folder and type its name here
 TARGET_SIZE = 24       # Longest side in LEGO studs (keep between 12 and 24 for fast preview). smaller values have less bricks and less details.
 ROTATE_X_90 = False      # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True # Create instruction PDF using instruction_service.py
 STAGGER_SEAMS = True     # Rule 5: Prioritize cross-layer seam bridging (running bond)
+ENFORCE_SYMMETRY = True   # Rule 6: Mirror placements automatically on symmetric models
+SYMMETRY_THRESHOLD = 0.95 # Min voxel overlap (0.0–1.0) to treat an axis as symmetric
 # =================================================
 
 start_time = time.perf_counter()
@@ -120,7 +122,60 @@ def bridges_seams(brick_id_grid, x, y, z, cells):
                 return True
     return False
 
+def axis_symmetry_score(arr, axis):
+    """Returns mirror IoU overlap (0.0 to 1.0) along the given grid axis."""
+    flipped = np.flip(arr, axis=axis)
+    union = np.count_nonzero(arr | flipped)
+    return 1.0 if union == 0 else np.count_nonzero(arr & flipped) / union
+
+
+def get_symmetric_group(x, y, bw, bh, cells, verts, nx, ny, sym_x, sym_y):
+    """Returns (group, used_cells) for mirrored brick copies, or None if copies partially collide."""
+    flips = [(False, False)]
+    if sym_x:
+        flips.append((True, False))
+    if sym_y:
+        flips.append((False, True))
+    if sym_x and sym_y:
+        flips.append((True, True))
+
+    seen_footprints = set()
+    group = []
+    used_cells = set()
+
+    for fx, fy in flips:
+        mx = (nx - x - bw) if fx else x
+        my = (ny - y - bh) if fy else y
+        m_cells = tuple(
+            ((bw - 1 - ox) if fx else ox, (bh - 1 - oy) if fy else oy)
+            for ox, oy in cells
+        )
+        world_cells = frozenset((mx + ox, my + oy) for ox, oy in m_cells)
+
+        if world_cells in seen_footprints:
+            continue  # Brick sits centered on this axis (self-symmetric)
+        if not used_cells.isdisjoint(world_cells):
+            return None  # Partial collision across symmetry plane
+
+        m_verts = tuple(
+            ((bw - vx) if fx else vx, (bh - vy) if fy else vy)
+            for vx, vy in verts
+        )
+        if fx ^ fy:
+            m_verts = tuple(reversed(m_verts))
+
+        seen_footprints.add(world_cells)
+        used_cells.update(world_cells)
+        group.append((mx, my, m_cells, m_verts))
+
+    return group, used_cells
+
 # 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
+sym_x_score = axis_symmetry_score(matrix, axis=0)
+sym_y_score = axis_symmetry_score(matrix, axis=1)
+sym_x = ENFORCE_SYMMETRY and (sym_x_score >= SYMMETRY_THRESHOLD)
+sym_y = ENFORCE_SYMMETRY and (sym_y_score >= SYMMETRY_THRESHOLD)
+
 raw_bricks = []
 brick_id_grid = np.full((nx, ny, nz), -1, dtype=int)
 bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
@@ -130,15 +185,21 @@ for z in range(nz):
     brick_priority = EVEN_BRICKS if z % 2 == 0 else ODD_BRICKS
     reverse_scan = STAGGER_SEAMS and (z % 2 == 1)
 
-    if STAGGER_SEAMS and z > 0:
-        # Pass 1: Bridge >= 2 bricks below & avoid orphans
-        # Pass 2: Standard anti-orphan packing for remaining voxels
-        # Pass 3: Clean up unavoidable 1x1 gaps
-        pass_plan = [(True, True), (False, True), (False, False)]
-    else:
-        pass_plan = [(False, True), (False, False)]
+    # Pass tuple: (use_symmetry, require_bridge, avoid_orphans)
+    pass_plan = []
+    if sym_x or sym_y:
+        if STAGGER_SEAMS and z > 0:
+            pass_plan.append((True, True, True))
+        pass_plan.extend([(True, False, True), (True, False, False)])
 
-    for require_bridge, avoid_orphans in pass_plan:
+    if STAGGER_SEAMS and z > 0:
+        pass_plan.append((False, True, True))
+    pass_plan.extend([(False, False, True), (False, False, False)])
+
+    for use_sym, require_bridge, avoid_orphans in pass_plan:
+        if not np.any(layer):
+            break  # Layer already 100% packed
+
         for name, bw, bh, cells, verts, color in brick_priority:
             if avoid_orphans and len(cells) == 1:
                 continue
@@ -151,22 +212,38 @@ for z in range(nz):
                 for y in y_iter:
                     if not layer[x + ox0, y + oy0]:
                         continue
+                    if not all(layer[x + ox, y + oy] for ox, oy in cells):
+                        continue
 
-                    if all(layer[x + ox, y + oy] for ox, oy in cells):
-                        if require_bridge and not bridges_seams(brick_id_grid, x, y, z, cells):
+                    if use_sym:
+                        res = get_symmetric_group(x, y, bw, bh, cells, verts, nx, ny, sym_x, sym_y)
+                        if res is None:
                             continue
-                        if avoid_orphans and creates_orphan(layer, x, y, cells):
+                        group, used_cells = res
+                        if not all(layer[cx, cy] for cx, cy in used_cells):
                             continue
+                    else:
+                        group = [(x, y, cells, verts)]
+                        used_cells = {(x + ox, y + oy) for ox, oy in cells}
 
+                    if require_bridge and not all(
+                        bridges_seams(brick_id_grid, mx, my, z, m_cells)
+                        for mx, my, m_cells, _ in group
+                    ):
+                        continue
+                    if avoid_orphans and creates_orphan(layer, 0, 0, used_cells):
+                        continue
+
+                    for mx, my, m_cells, m_verts in group:
                         brick_id = len(raw_bricks)
                         raw_bricks.append({
-                            "x": x, "y": y, "z": z, "name": name,
-                            "cells": cells, "verts": verts, "base_color": color
+                            "x": mx, "y": my, "z": z, "name": name,
+                            "cells": m_cells, "verts": m_verts, "base_color": color
                         })
                         bom_counts[name] += 1
-                        for ox, oy in cells:
-                            layer[x + ox, y + oy] = False
-                            brick_id_grid[x + ox, y + oy, z] = brick_id
+                        for ox, oy in m_cells:
+                            layer[mx + ox, my + oy] = False
+                            brick_id_grid[mx + ox, my + oy, z] = brick_id
 
 # 4B. Rule 3: Build Vertical Stud Graph & Run BFS from Ground (z = 0)
 num_bricks = len(raw_bricks)
@@ -293,6 +370,7 @@ interlock_rate = (100 * bridging_bricks / bricks_above_base) if bricks_above_bas
 print("\n=== STL TO LEGO ENGINEERING REPORT ===")
 print(f"Processing time:           {elapsed_ms:.1f} ms")
 print(f"Grid dimensions (X, Y, Z): {nx} x {ny} x {nz}")
+print(f"Symmetry (X / Y):          X={sym_x_score*100:.1f}% ({'ON' if sym_x else 'OFF'}), Y={sym_y_score*100:.1f}% ({'ON' if sym_y else 'OFF'})")
 print(f"Raw 1x1 voxels:            {total_raw_voxels}")
 print(f"Total merged bricks:       {total_bricks} ({100 * (1 - total_bricks / total_raw_voxels):.1f}% reduction)")
 print("\nGraph Connectivity & Structural Breakdown:")
