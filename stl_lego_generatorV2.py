@@ -198,6 +198,70 @@ def prune_detached_voxels(vox_matrix):
     pruned = int(np.count_nonzero(vox_matrix) - np.count_nonzero(visited))
     return visited, pruned
 
+def compute_shape_fidelity(mesh, vox_matrix, n_samples=2500):
+    """Computes surface-to-voxel fidelity metrics between the STL mesh and LEGO grid."""
+    occ = np.argwhere(vox_matrix)
+    if len(occ) == 0:
+        return {"fidelity_pct": 0.0, "mean_err": 0.0, "p95_err": 0.0, "vol_acc_pct": None}
+
+    # Extract only outer surface voxels (voxels with at least one empty 6-neighbor)
+    nx, ny, nz = vox_matrix.shape
+    padded = np.pad(vox_matrix, 1, mode="constant", constant_values=False)
+    interior = (
+        padded[1:-1, 1:-1, 1:-1]
+        & padded[:-2, 1:-1, 1:-1] & padded[2:, 1:-1, 1:-1]
+        & padded[1:-1, :-2, 1:-1] & padded[1:-1, 2:, 1:-1]
+        & padded[1:-1, 1:-1, :-2] & padded[1:-1, 1:-1, 2:]
+    )
+    surface_voxels = np.argwhere(vox_matrix & (~interior)).astype(float) + 0.5
+
+    # Sample points on the original STL surface and align them to the voxel grid bounds
+    rng_pts, _ = trimesh.sample.sample_surface(mesh, n_samples)
+    mesh_min, mesh_max = mesh.bounds[0], mesh.bounds[1]
+    mesh_span = np.where((mesh_max - mesh_min) > 1e-9, mesh_max - mesh_min, 1.0)
+
+    vox_min = occ.min(axis=0).astype(float)
+    vox_max = occ.max(axis=0).astype(float) + 1.0
+    vox_span = vox_max - vox_min
+
+    # Map STL surface points into voxel-grid coordinates
+    stl_pts = (rng_pts - mesh_min) / mesh_span * vox_span + vox_min
+
+    # Compute nearest-neighbor distance from each STL point to the LEGO outer surface
+    try:
+        from scipy.spatial import cKDTree
+        tree = cKDTree(surface_voxels)
+        dists, _ = tree.query(stl_pts, k=1)
+    except ImportError:
+        # Pure-NumPy chunked fallback if scipy is not installed
+        dists = np.empty(len(stl_pts), dtype=float)
+        chunk = 250
+        for i in range(0, len(stl_pts), chunk):
+            diff = stl_pts[i:i + chunk, None, :] - surface_voxels[None, :, :]
+            dists[i:i + chunk] = np.sqrt(np.min(np.sum(diff * diff, axis=2), axis=1))
+
+    # Subtract 0.5 studs (half-voxel radius) clamped at 0 to measure true surface-to-surface error
+    surface_err = np.maximum(0.0, dists - 0.5)
+    mean_err = float(np.mean(surface_err))
+    p95_err = float(np.percentile(surface_err, 95))
+    diag = float(np.linalg.norm(vox_span))
+    fidelity_pct = max(0.0, 100.0 * (1.0 - (mean_err / diag))) if diag > 0 else 0.0
+
+    # Volume Ratio (V_lego / V_stl)
+    vol_ratio = None
+    if mesh.is_watertight and mesh.volume > 1e-9:
+        scale_factors = vox_span / mesh_span
+        scaled_mesh_vol = float(mesh.volume * np.prod(scale_factors))
+        lego_vol = float(len(occ))
+        vol_ratio = lego_vol / scaled_mesh_vol
+
+    return {
+        "fidelity_pct": fidelity_pct,
+        "mean_err": mean_err,
+        "p95_err": p95_err,
+        "vol_ratio": vol_ratio,
+    }
+
 # 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
 pruned_voxels = 0
 if FIX_FLOATING_BRICKS:
@@ -639,6 +703,8 @@ for b in raw_bricks:
 
 interlock_rate = (100 * bridging_bricks / bricks_above_base) if bricks_above_base else 0.0
 
+fidelity = compute_shape_fidelity(mesh, matrix)
+
 # 5. Print Engineering Metrics, Graph Connectivity & BOM
 print("\n=== STL TO LEGO ENGINEERING REPORT ===")
 print(f"Processing time:           {elapsed_ms:.1f} ms")
@@ -661,6 +727,14 @@ print(f"  - Floating (detached island):   {stability_counts['floating']} [MAGENT
 print("\nBill of Materials:")
 for brick_type, count in bom_counts.items():
     print(f"  - {brick_type}: {count:4d} ({100 * count / total_bricks:.1f}%)")
+print("\nShape Fidelity (vs. Original STL):")
+print(f"  - Overall shape fidelity:       {fidelity['fidelity_pct']:.2f}%")
+print(f"  - Mean surface error:           {fidelity['mean_err']:.3f} studs")
+print(f"  - 95th-percentile error (HD95): {fidelity['p95_err']:.3f} studs")
+if fidelity["vol_ratio"] is not None:
+    print(f"  - Volume ratio (LEGO / STL):    {fidelity['vol_ratio']:.2f}x (watertight)")
+else:
+    print("  - Volume ratio (LEGO / STL):    N/A (non-watertight mesh)")
 
 # 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
 if EXPORT_INSTRUCTIONS:
