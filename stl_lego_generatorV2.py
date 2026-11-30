@@ -10,10 +10,11 @@ from instruction_service import generate_instruction_pdf
 
 # ================= USER SETTINGS =================
 MODELS_DIR = "stl_files" # directory of .stl files
-STL_FILE = "Porsche 911 Turbo.stl"   # Put your .stl file in the same folder and type its name here
+STL_FILE = "cup_p.stl"   # Put your .stl file in the same folder and type its name here
 TARGET_SIZE = 24       # Longest side in LEGO studs (keep between 12 and 24 for fast preview). smaller values have less bricks and less details.
 ROTATE_X_90 = False      # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True # Create instruction PDF using instruction_service.py
+STAGGER_SEAMS = True     # Rule 5: Prioritize cross-layer seam bridging (running bond)
 # =================================================
 
 start_time = time.perf_counter()
@@ -106,6 +107,18 @@ def creates_orphan(layer, x, y, cells):
             return True
     return False
 
+def bridges_seams(brick_id_grid, x, y, z, cells):
+    """Returns True if placing this brick locks together >= 2 distinct bricks from layer z - 1."""
+    if z == 0:
+        return False
+    below_ids = set()
+    for ox, oy in cells:
+        bid = brick_id_grid[x + ox, y + oy, z - 1]
+        if bid != -1:
+            below_ids.add(bid)
+            if len(below_ids) >= 2:
+                return True
+    return False
 
 # 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
 raw_bricks = []
@@ -115,19 +128,33 @@ bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
 for z in range(nz):
     layer = matrix[:, :, z].copy()
     brick_priority = EVEN_BRICKS if z % 2 == 0 else ODD_BRICKS
+    reverse_scan = STAGGER_SEAMS and (z % 2 == 1)
 
-    for avoid_orphans in (True, False):
+    if STAGGER_SEAMS and z > 0:
+        # Pass 1: Bridge >= 2 bricks below & avoid orphans
+        # Pass 2: Standard anti-orphan packing for remaining voxels
+        # Pass 3: Clean up unavoidable 1x1 gaps
+        pass_plan = [(True, True), (False, True), (False, False)]
+    else:
+        pass_plan = [(False, True), (False, False)]
+
+    for require_bridge, avoid_orphans in pass_plan:
         for name, bw, bh, cells, verts, color in brick_priority:
             if avoid_orphans and len(cells) == 1:
                 continue
             ox0, oy0 = cells[0]
 
-            for x in range(nx - bw + 1):
-                for y in range(ny - bh + 1):
+            x_iter = range(nx - bw, -1, -1) if reverse_scan else range(nx - bw + 1)
+            y_iter = range(ny - bh, -1, -1) if reverse_scan else range(ny - bh + 1)
+
+            for x in x_iter:
+                for y in y_iter:
                     if not layer[x + ox0, y + oy0]:
                         continue
 
                     if all(layer[x + ox, y + oy] for ox, oy in cells):
+                        if require_bridge and not bridges_seams(brick_id_grid, x, y, z, cells):
+                            continue
                         if avoid_orphans and creates_orphan(layer, x, y, cells):
                             continue
 
@@ -236,6 +263,32 @@ elapsed_ms = (time.perf_counter() - start_time) * 1000
 total_bricks = len(all_bricks)
 avg_connections = sum(len(neighbors) for neighbors in adj) / total_bricks if total_bricks else 0
 
+# Cross-layer interlocking metrics (evaluated on layers above baseplate z > 0)
+bricks_above_base = 0
+bridging_bricks = 0
+exact_aligned_stacks = 0
+
+for b in raw_bricks:
+    x, y, z, cells = b["x"], b["y"], b["z"], b["cells"]
+    if z == 0:
+        continue
+    bricks_above_base += 1
+    below_ids = {
+        brick_id_grid[x + ox, y + oy, z - 1]
+        for ox, oy in cells
+        if brick_id_grid[x + ox, y + oy, z - 1] != -1
+    }
+    if len(below_ids) >= 2:
+        bridging_bricks += 1
+    elif len(below_ids) == 1 and len(cells) > 1:
+        b_below = raw_bricks[next(iter(below_ids))]
+        curr_footprint = {(x + ox, y + oy) for ox, oy in cells}
+        below_footprint = {(b_below["x"] + ox, b_below["y"] + oy) for ox, oy in b_below["cells"]}
+        if curr_footprint == below_footprint:
+            exact_aligned_stacks += 1
+
+interlock_rate = (100 * bridging_bricks / bricks_above_base) if bricks_above_base else 0.0
+
 # 5. Print Engineering Metrics, Graph Connectivity & BOM
 print("\n=== STL TO LEGO ENGINEERING REPORT ===")
 print(f"Processing time:           {elapsed_ms:.1f} ms")
@@ -246,6 +299,8 @@ print("\nGraph Connectivity & Structural Breakdown:")
 print(f"  - Grounded bricks:              {sum(grounded)} / {total_bricks} ({100 * sum(grounded) / total_bricks:.1f}%)")
 print(f"  - Disconnected islands:         {len(island_sizes)} {f'(sizes: {island_sizes})' if island_sizes else ''}")
 print(f"  - Avg neighbor links / brick:   {avg_connections:.2f}")
+print(f"  - Cross-layer bridging (z>0):   {bridging_bricks} / {bricks_above_base} ({interlock_rate:.1f}%)")
+print(f"  - Exact un-staggered stacks:    {exact_aligned_stacks} (identical footprint over z-1)")
 print(f"  - Single-stud pivot risks:      {single_stud_pivots} (held by only 1 stud total)")
 print(f"  - Stable   (>=50% bottom):      {stability_counts['stable']} ({100 * stability_counts['stable'] / total_bricks:.1f}%)")
 print(f"  - Overhang (<50% bottom):       {stability_counts['overhang']} [YELLOW]")
