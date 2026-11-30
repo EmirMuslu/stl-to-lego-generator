@@ -59,31 +59,6 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
 
 ---
 
-## Using the Engine Programmatically (GUI & Benchmarks)
-
-`stl_lego_generatorV2.py` exposes a single callable entry point, `generate_lego_model()`, so GUI modules and batch benchmark scripts can import the engine directly without triggering the CLI preview:
-
-```python
-from stl_lego_generatorV2 import generate_lego_model
-
-result = generate_lego_model(
-    stl_file="cup_p.stl",        # Filename in stl_files/ OR full file path
-    target_size=24,
-    stagger_seams=True,
-    enforce_symmetry=True,
-    fix_floating_bricks=True,
-    export_instructions=True,
-    show_3d=False,               # Disable Matplotlib popup for GUI / batch runs
-    verbose=False,
-)
-
-print(result["total_bricks"], result["grounded_pct"], result["fidelity"])
-```
-
-The returned dictionary includes `grid_dims`, `raw_voxels`, `total_bricks`, `reduction_pct`, `grounded_pct`, `disconnected_islands`, `repair_stats`, `interlock_rate`, `stability_counts`, `bom`, `fidelity`, `pdf_path`, `all_bricks`, and `instruction_bricks`.
-
----
-
 ## Key Engine Features
 
 * **5:6 LEGO Aspect-Ratio Voxelization:** Compensates for standard LEGO brick proportions (8 mm stud pitch vs. 9.6 mm brick height) and handles both watertight and non-watertight meshes safely.
