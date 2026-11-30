@@ -1,52 +1,28 @@
 import os
 import time
-import trimesh
-import numpy as np
+from collections import deque
+
 import matplotlib.pyplot as plt
+import numpy as np
+import trimesh
 from matplotlib.patches import Patch
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-from collections import deque
+
 from instruction_service import generate_instruction_pdf
 
-# ================= USER SETTINGS =================
-MODELS_DIR = "stl_files" # directory of .stl files
-STL_FILE = "Trophy_2.stl"   # Put your .stl file in the same folder and type its name here
-TARGET_SIZE = 24       # Longest side in LEGO studs (keep between 12 and 24 for fast preview). smaller values have less bricks and less details.
-ROTATE_X_90 = False      # Set to True if your model loads lying flat on its back
-EXPORT_INSTRUCTIONS = True # Create instruction PDF using instruction_service.py
-STAGGER_SEAMS = True     # Rule 5: Prioritize cross-layer seam bridging (running bond)
-ENFORCE_SYMMETRY = True   # Rule 6: Mirror placements automatically on symmetric models
-SYMMETRY_THRESHOLD = 0.95 # Min voxel overlap (0.0–1.0) to treat an axis as symmetric
-FIX_FLOATING_BRICKS = True   # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
-# =================================================
+# ================= DEFAULT CLI SETTINGS =================
+MODELS_DIR = "stl_files"      # Directory of .stl files
+STL_FILE = "cup_p.stl"     # Filename inside MODELS_DIR, or a full path to an .stl file
+TARGET_SIZE = 24              # Longest side in LEGO studs (12-24 for fast preview)
+ROTATE_X_90 = False           # Set to True if your model loads lying flat on its back
+EXPORT_INSTRUCTIONS = True    # Create instruction PDF using instruction_service.py
+STAGGER_SEAMS = True          # Rule 5: Prioritize cross-layer seam bridging (running bond)
+ENFORCE_SYMMETRY = True       # Rule 6: Mirror placements automatically on symmetric models
+SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0-1.0) to treat an axis as symmetric
+FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
+# ========================================================
 
-start_time = time.perf_counter()
-
-# 1. Load the STL mesh safely
-stl_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), MODELS_DIR, STL_FILE)
-mesh = trimesh.load(stl_path, force="mesh")
-print(f"Loaded '{STL_FILE}' | Watertight: {mesh.is_watertight}")
-if not mesh.is_watertight:
-    print("  [!] Warning: Mesh has holes. Voxel filling may have minor artifacts.")
-
-# Optional: stand the model upright if exported Y-up
-if ROTATE_X_90:
-    rot = trimesh.transformations.rotation_matrix(np.radians(90), [1, 0, 0])
-    mesh.apply_transform(rot)
-
-# 2. Apply LEGO 5:6 aspect-ratio correction (Rule 4) & dynamic pitch scaling
-mesh.apply_scale([1.0, 1.0, 5.0 / 6.0])
-pitch = float(np.max(mesh.extents)) / TARGET_SIZE
-
-voxel_grid = mesh.voxelized(pitch=pitch).fill()
-matrix = voxel_grid.matrix
-nx, ny, nz = matrix.shape
-total_raw_voxels = int(np.sum(matrix))
-
-if total_raw_voxels == 0:
-    raise ValueError("Voxel matrix is empty. Try increasing TARGET_SIZE or checking the STL file.")
-
-# 3. Master Brick Catalog: (name, shape_type, params, color)
+# Master Brick Catalog: (name, shape_type, params, color)
 # Rectangles use (w, l); "L" generates all 4 rotations of a 2x2 Corner Brick (3 studs)
 BRICK_CATALOG = [
     ("2x6",  "rect", (2, 6), "#9b2226"),  # Dark Red (12 studs)
@@ -60,10 +36,12 @@ BRICK_CATALOG = [
     ("1x1",  "rect", (1, 1), "#ced4da"),  # Gray     (1 stud)
 ]
 
+
 def make_rect(dx, dy):
     cells = tuple((i, j) for i in range(dx) for j in range(dy))
     verts = ((0, 0), (dx, 0), (dx, dy), (0, dy))
     return (dx, dy, cells, verts)
+
 
 CORNER_SHAPES = [
     (2, 2, ((0, 0), (1, 0), (0, 1)), ((0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2))),
@@ -73,20 +51,20 @@ CORNER_SHAPES = [
 ]
 
 EVEN_BRICKS, ODD_BRICKS = [], []
-for name, kind, params, color in BRICK_CATALOG:
-    if kind == "L":
-        for shape in CORNER_SHAPES:
-            EVEN_BRICKS.append((name, *shape, color))
-        for shape in reversed(CORNER_SHAPES):
-            ODD_BRICKS.append((name, *shape, color))
+for _name, _kind, _params, _color in BRICK_CATALOG:
+    if _kind == "L":
+        for _shape in CORNER_SHAPES:
+            EVEN_BRICKS.append((_name, *_shape, _color))
+        for _shape in reversed(CORNER_SHAPES):
+            ODD_BRICKS.append((_name, *_shape, _color))
     else:
-        w, l = params
-        if w == l:
-            EVEN_BRICKS.append((name, *make_rect(w, l), color))
-            ODD_BRICKS.append((name, *make_rect(w, l), color))
+        _w, _l = _params
+        if _w == _l:
+            EVEN_BRICKS.append((_name, *make_rect(_w, _l), _color))
+            ODD_BRICKS.append((_name, *make_rect(_w, _l), _color))
         else:
-            EVEN_BRICKS.extend([(name, *make_rect(l, w), color), (name, *make_rect(w, l), color)])
-            ODD_BRICKS.extend([(name, *make_rect(w, l), color), (name, *make_rect(l, w), color)])
+            EVEN_BRICKS.extend([(_name, *make_rect(_l, _w), _color), (_name, *make_rect(_w, _l), _color)])
+            ODD_BRICKS.extend([(_name, *make_rect(_w, _l), _color), (_name, *make_rect(_l, _w), _color)])
 
 
 def creates_orphan(layer, x, y, cells):
@@ -110,6 +88,7 @@ def creates_orphan(layer, x, y, cells):
             return True
     return False
 
+
 def bridges_seams(brick_id_grid, x, y, z, cells):
     """Returns True if placing this brick locks together >= 2 distinct bricks from layer z - 1."""
     if z == 0:
@@ -122,6 +101,7 @@ def bridges_seams(brick_id_grid, x, y, z, cells):
             if len(below_ids) >= 2:
                 return True
     return False
+
 
 def axis_symmetry_score(arr, axis):
     """Returns mirror IoU overlap (0.0 to 1.0) along the given grid axis."""
@@ -171,6 +151,7 @@ def get_symmetric_group(x, y, bw, bh, cells, verts, nx, ny, sym_x, sym_y):
 
     return group, used_cells
 
+
 def prune_detached_voxels(vox_matrix):
     """Keeps only voxels 6-connected (face-adjacent) to the base layer z = 0."""
     nx, ny, nz = vox_matrix.shape
@@ -188,7 +169,7 @@ def prune_detached_voxels(vox_matrix):
 
     while q:
         cx, cy, cz = q.popleft()
-        for dx, dy, dz in ((1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)):
+        for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
             nx_, ny_, nz_ = cx + dx, cy + dy, cz + dz
             if 0 <= nx_ < nx and 0 <= ny_ < ny and 0 <= nz_ < nz:
                 if vox_matrix[nx_, ny_, nz_] and not visited[nx_, ny_, nz_]:
@@ -198,14 +179,14 @@ def prune_detached_voxels(vox_matrix):
     pruned = int(np.count_nonzero(vox_matrix) - np.count_nonzero(visited))
     return visited, pruned
 
+
 def compute_shape_fidelity(mesh, vox_matrix, n_samples=2500):
     """Computes surface-to-voxel fidelity metrics between the STL mesh and LEGO grid."""
     occ = np.argwhere(vox_matrix)
     if len(occ) == 0:
-        return {"fidelity_pct": 0.0, "mean_err": 0.0, "p95_err": 0.0, "vol_acc_pct": None}
+        return {"fidelity_pct": 0.0, "mean_err": 0.0, "p95_err": 0.0, "vol_ratio": None}
 
     # Extract only outer surface voxels (voxels with at least one empty 6-neighbor)
-    nx, ny, nz = vox_matrix.shape
     padded = np.pad(vox_matrix, 1, mode="constant", constant_values=False)
     interior = (
         padded[1:-1, 1:-1, 1:-1]
@@ -233,7 +214,6 @@ def compute_shape_fidelity(mesh, vox_matrix, n_samples=2500):
         tree = cKDTree(surface_voxels)
         dists, _ = tree.query(stl_pts, k=1)
     except ImportError:
-        # Pure-NumPy chunked fallback if scipy is not installed
         dists = np.empty(len(stl_pts), dtype=float)
         chunk = 250
         for i in range(0, len(stl_pts), chunk):
@@ -247,7 +227,7 @@ def compute_shape_fidelity(mesh, vox_matrix, n_samples=2500):
     diag = float(np.linalg.norm(vox_span))
     fidelity_pct = max(0.0, 100.0 * (1.0 - (mean_err / diag))) if diag > 0 else 0.0
 
-    # Volume Ratio (V_lego / V_stl)
+    # Volume Ratio (V_lego / V_stl) on watertight meshes
     vol_ratio = None
     if mesh.is_watertight and mesh.volume > 1e-9:
         scale_factors = vox_span / mesh_span
@@ -262,133 +242,7 @@ def compute_shape_fidelity(mesh, vox_matrix, n_samples=2500):
         "vol_ratio": vol_ratio,
     }
 
-# 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
-pruned_voxels = 0
-if FIX_FLOATING_BRICKS:
-    matrix, pruned_voxels = prune_detached_voxels(matrix)
-    total_raw_voxels = int(np.count_nonzero(matrix))
 
-sym_x_score = axis_symmetry_score(matrix, axis=0)
-sym_y_score = axis_symmetry_score(matrix, axis=1)
-sym_x = ENFORCE_SYMMETRY and (sym_x_score >= SYMMETRY_THRESHOLD)
-sym_y = ENFORCE_SYMMETRY and (sym_y_score >= SYMMETRY_THRESHOLD)
-
-raw_bricks = []
-brick_id_grid = np.full((nx, ny, nz), -1, dtype=int)
-bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
-anchored_overhang_bricks = 0
-
-for z in range(nz):
-    layer = matrix[:, :, z].copy()
-    brick_priority = EVEN_BRICKS if z % 2 == 0 else ODD_BRICKS
-    reverse_scan = STAGGER_SEAMS and (z % 2 == 1)
-
-    has_below = matrix[:, :, z - 1] if z > 0 else np.ones((nx, ny), dtype=bool)
-    has_above = matrix[:, :, z + 1] if z + 1 < nz else np.zeros((nx, ny), dtype=bool)
-    vert_supported = has_below | has_above
-    risk_mask = (
-        (layer & (~vert_supported))
-        if (FIX_FLOATING_BRICKS and z > 0)
-        else np.zeros((nx, ny), dtype=bool)
-    )
-
-    # Pass tuple: (use_symmetry, anchor_mode, require_bridge, avoid_orphans)
-    pass_plan = []
-    if FIX_FLOATING_BRICKS and z > 0:
-        if sym_x or sym_y:
-            pass_plan.extend([
-                (True, "stable", False, True),
-                (True, "any",    False, True),
-            ])
-        pass_plan.extend([
-            (False, "stable", False, True),
-            (False, "any",    False, True),
-            (False, "any",    False, False),
-        ])
-
-    if sym_x or sym_y:
-        if STAGGER_SEAMS and z > 0:
-            pass_plan.append((True, None, True, True))
-        pass_plan.extend([(True, None, False, True), (True, None, False, False)])
-
-    if STAGGER_SEAMS and z > 0:
-        pass_plan.append((False, None, True, True))
-    pass_plan.extend([(False, None, False, True), (False, None, False, False)])
-
-    for use_sym, anchor_mode, require_bridge, avoid_orphans in pass_plan:
-        if not np.any(layer):
-            break
-        if anchor_mode and not np.any(risk_mask):
-            continue
-
-        for name, bw, bh, cells, verts, color in brick_priority:
-            if (avoid_orphans or anchor_mode) and len(cells) == 1:
-                continue
-            ox0, oy0 = cells[0]
-
-            x_iter = range(nx - bw, -1, -1) if reverse_scan else range(nx - bw + 1)
-            y_iter = range(ny - bh, -1, -1) if reverse_scan else range(ny - bh + 1)
-
-            for x in x_iter:
-                for y in y_iter:
-                    if not layer[x + ox0, y + oy0]:
-                        continue
-                    if not all(layer[x + ox, y + oy] for ox, oy in cells):
-                        continue
-
-                    if use_sym:
-                        res = get_symmetric_group(x, y, bw, bh, cells, verts, nx, ny, sym_x, sym_y)
-                        if res is None:
-                            continue
-                        group, used_cells = res
-                        if not all(layer[cx, cy] for cx, cy in used_cells):
-                            continue
-                    else:
-                        group = [(x, y, cells, verts)]
-                        used_cells = {(x + ox, y + oy) for ox, oy in cells}
-
-                    if anchor_mode:
-                        valid_anchor = True
-                        for mx, my, m_cells, _ in group:
-                            if not any(risk_mask[mx + ox, my + oy] for ox, oy in m_cells):
-                                valid_anchor = False
-                                break
-                            if anchor_mode == "stable":
-                                below_cnt = sum(1 for ox, oy in m_cells if has_below[mx + ox, my + oy])
-                                if (below_cnt / len(m_cells)) < 0.5:
-                                    valid_anchor = False
-                                    break
-                            else:
-                                if not any(vert_supported[mx + ox, my + oy] for ox, oy in m_cells):
-                                    valid_anchor = False
-                                    break
-                        if not valid_anchor:
-                            continue
-
-                    if require_bridge and not all(
-                        bridges_seams(brick_id_grid, mx, my, z, m_cells)
-                        for mx, my, m_cells, _ in group
-                    ):
-                        continue
-                    if avoid_orphans and creates_orphan(layer, 0, 0, used_cells):
-                        continue
-
-                    for mx, my, m_cells, m_verts in group:
-                        brick_id = len(raw_bricks)
-                        raw_bricks.append({
-                            "x": mx, "y": my, "z": z, "name": name,
-                            "cells": m_cells, "verts": m_verts, "base_color": color
-                        })
-                        bom_counts[name] += 1
-                        if anchor_mode:
-                            anchored_overhang_bricks += 1
-                        for ox, oy in m_cells:
-                            layer[mx + ox, my + oy] = False
-                            risk_mask[mx + ox, my + oy] = False
-                            brick_id_grid[mx + ox, my + oy, z] = brick_id
-
-
-# 4B. Rule 3: Build Vertical Stud Graph, BFS Grounding & Post-BFS Seam-Stitch Repair
 def build_brick_id_grid(bricks, nx, ny, nz):
     grid = np.full((nx, ny, nz), -1, dtype=int)
     for bid, b in enumerate(bricks):
@@ -614,140 +468,8 @@ def repair_floating_seams(raw_bricks, brick_id_grid, nx, ny, nz, even_shapes, od
     return raw_bricks, brick_id_grid, repairs
 
 
-stitched_repairs = 0
-if FIX_FLOATING_BRICKS:
-    raw_bricks, brick_id_grid, stitched_repairs = repair_floating_seams(
-        raw_bricks, brick_id_grid, nx, ny, nz, EVEN_BRICKS, ODD_BRICKS
-    )
-
-bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
-for b in raw_bricks:
-    bom_counts[b["name"]] += 1
-
-num_bricks = len(raw_bricks)
-adj, grounded, island_sizes = compute_bfs_grounding(raw_bricks, brick_id_grid, nz)
-
-# Final 4-Tier Structural Classification (keeps 6-tuple format for Section 6)
-all_bricks = []
-instruction_bricks = []
-stability_counts = {"stable": 0, "overhang": 0, "hanging": 0, "floating": 0}
-single_stud_pivots = 0  # Grounded bricks held by only 1 stud total (can twist)
-
-for i, b in enumerate(raw_bricks):
-    x, y, z, cells = b["x"], b["y"], b["z"], b["cells"]
-    n_studs = len(cells)
-
-    bottom_studs = (
-        sum(1 for ox, oy in cells if brick_id_grid[x + ox, y + oy, z - 1] != -1)
-        if z > 0 else n_studs
-    )
-    top_studs = (
-        sum(1 for ox, oy in cells if brick_id_grid[x + ox, y + oy, z + 1] != -1)
-        if z + 1 < nz else 0
-    )
-
-    if not grounded[i]:
-        status = "floating"
-        display_color = "#ff00ff"  # Neon Magenta: truly detached
-    elif z == 0:
-        status = "stable"
-        display_color = b["base_color"]
-    elif bottom_studs == 0:
-        status = "hanging"
-        display_color = "#00e5ff"  # Cyan: hangs via clutch power from z + 1
-    elif (bottom_studs / n_studs) < 0.5:
-        status = "overhang"
-        display_color = "#ffe600"  # Bright Yellow: <50% bottom support
-    else:
-        status = "stable"
-        display_color = b["base_color"]
-
-    if grounded[i] and z > 0 and (bottom_studs + top_studs) == 1:
-        single_stud_pivots += 1
-
-    all_bricks.append((x, y, z, b["verts"], display_color, status))
-    instruction_bricks.append({
-        "x": x, "y": y, "z": z, "name": b["name"],
-        "cells": cells, "verts": b["verts"],
-        "color": display_color, "status": status
-    })
-    stability_counts[status] += 1
-
-elapsed_ms = (time.perf_counter() - start_time) * 1000
-total_bricks = len(all_bricks)
-avg_connections = sum(len(neighbors) for neighbors in adj) / total_bricks if total_bricks else 0
-
-# Cross-layer interlocking metrics (evaluated on layers above baseplate z > 0)
-bricks_above_base = 0
-bridging_bricks = 0
-exact_aligned_stacks = 0
-
-for b in raw_bricks:
-    x, y, z, cells = b["x"], b["y"], b["z"], b["cells"]
-    if z == 0:
-        continue
-    bricks_above_base += 1
-    below_ids = {
-        brick_id_grid[x + ox, y + oy, z - 1]
-        for ox, oy in cells
-        if brick_id_grid[x + ox, y + oy, z - 1] != -1
-    }
-    if len(below_ids) >= 2:
-        bridging_bricks += 1
-    elif len(below_ids) == 1 and len(cells) > 1:
-        b_below = raw_bricks[next(iter(below_ids))]
-        curr_footprint = {(x + ox, y + oy) for ox, oy in cells}
-        below_footprint = {(b_below["x"] + ox, b_below["y"] + oy) for ox, oy in b_below["cells"]}
-        if curr_footprint == below_footprint:
-            exact_aligned_stacks += 1
-
-interlock_rate = (100 * bridging_bricks / bricks_above_base) if bricks_above_base else 0.0
-
-fidelity = compute_shape_fidelity(mesh, matrix)
-
-# 5. Print Engineering Metrics, Graph Connectivity & BOM
-print("\n=== STL TO LEGO ENGINEERING REPORT ===")
-print(f"Processing time:           {elapsed_ms:.1f} ms")
-print(f"Grid dimensions (X, Y, Z): {nx} x {ny} x {nz}")
-print(f"Symmetry (X / Y):          X={sym_x_score*100:.1f}% ({'ON' if sym_x else 'OFF'}), Y={sym_y_score*100:.1f}% ({'ON' if sym_y else 'OFF'})")
-print(f"Raw 1x1 voxels:            {total_raw_voxels}")
-print(f"Total merged bricks:       {total_bricks} ({100 * (1 - total_bricks / total_raw_voxels):.1f}% reduction)")
-print("\nGraph Connectivity & Structural Breakdown:")
-print(f"  - Grounded bricks:              {sum(grounded)} / {total_bricks} ({100 * sum(grounded) / total_bricks:.1f}%)")
-print(f"  - Disconnected islands:         {len(island_sizes)} {f'(sizes: {island_sizes})' if island_sizes else ''}")
-print(f"  - Floating auto-repair:         pruned={pruned_voxels} voxels, anchored={anchored_overhang_bricks} bricks, stitched={stitched_repairs} patches")
-print(f"  - Avg neighbor links / brick:   {avg_connections:.2f}")
-print(f"  - Cross-layer bridging (z>0):   {bridging_bricks} / {bricks_above_base} ({interlock_rate:.1f}%)")
-print(f"  - Exact un-staggered stacks:    {exact_aligned_stacks} (identical footprint over z-1)")
-print(f"  - Single-stud pivot risks:      {single_stud_pivots} (held by only 1 stud total)")
-print(f"  - Stable   (>=50% bottom):      {stability_counts['stable']} ({100 * stability_counts['stable'] / total_bricks:.1f}%)")
-print(f"  - Overhang (<50% bottom):       {stability_counts['overhang']} [YELLOW]")
-print(f"  - Hanging  (clutch from z+1):   {stability_counts['hanging']} [CYAN]")
-print(f"  - Floating (detached island):   {stability_counts['floating']} [MAGENTA]")
-print("\nBill of Materials:")
-for brick_type, count in bom_counts.items():
-    print(f"  - {brick_type}: {count:4d} ({100 * count / total_bricks:.1f}%)")
-print("\nShape Fidelity (vs. Original STL):")
-print(f"  - Overall shape fidelity:       {fidelity['fidelity_pct']:.2f}%")
-print(f"  - Mean surface error:           {fidelity['mean_err']:.3f} studs")
-print(f"  - 95th-percentile error (HD95): {fidelity['p95_err']:.3f} studs")
-if fidelity["vol_ratio"] is not None:
-    print(f"  - Volume ratio (LEGO / STL):    {fidelity['vol_ratio']:.2f}x (watertight)")
-else:
-    print("  - Volume ratio (LEGO / STL):    N/A (non-watertight mesh)")
-
-# 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
-if EXPORT_INSTRUCTIONS:
-    generate_instruction_pdf(
-        instruction_bricks=instruction_bricks,
-        grid_dims=(nx, ny, nz),
-        brick_catalog=BRICK_CATALOG,
-        bom_counts=bom_counts,
-        model_name=STL_FILE,
-    )
-
-# 6. Build 3D Brick Geometry (supports both rectangles and L-shaped corner bricks)
 def build_brick_collection(brick_list):
+    """Builds a Matplotlib Poly3DCollection for rectangles and L-shaped corner bricks."""
     faces = []
     face_colors = []
     for x, y, z, verts, color, _ in brick_list:
@@ -762,38 +484,419 @@ def build_brick_collection(brick_list):
         face_colors.extend([color] * len(brick_faces))
     return Poly3DCollection(faces, facecolors=face_colors, edgecolors="black", linewidths=0.45)
 
-cut_x = nx // 2
-cutaway_bricks = [b for b in all_bricks if b[0] >= cut_x]
 
-# 7. Side-by-Side Full View & Interior Cutaway
-fig = plt.figure(figsize=(14, 7))
+def plot_lego_preview(all_bricks, grid_dims, model_name):
+    """Displays side-by-side Full View and Interior Cutaway 3D Matplotlib preview."""
+    nx, ny, nz = grid_dims
+    total_bricks = len(all_bricks)
+    cut_x = nx // 2
+    cutaway_bricks = [b for b in all_bricks if b[0] >= cut_x]
 
-ax1 = fig.add_subplot(121, projection="3d")
-ax1.add_collection3d(build_brick_collection(all_bricks))
-ax1.set_xlim(0, nx)
-ax1.set_ylim(0, ny)
-ax1.set_zlim(0, nz)
-ax1.set_box_aspect((nx, ny, nz * 1.2))
-ax1.set_title(f"{STL_FILE} — Full View ({total_bricks} Bricks)")
+    fig = plt.figure(figsize=(14, 7))
 
-ax2 = fig.add_subplot(122, projection="3d")
-ax2.add_collection3d(build_brick_collection(cutaway_bricks))
-ax2.set_xlim(0, nx)
-ax2.set_ylim(0, ny)
-ax2.set_zlim(0, nz)
-ax2.set_box_aspect((nx, ny, nz * 1.2))
-ax2.view_init(elev=15, azim=175)
-ax2.set_title(f"Interior Cutaway (Sliced at X = {cut_x})")
+    ax1 = fig.add_subplot(121, projection="3d")
+    if all_bricks:
+        ax1.add_collection3d(build_brick_collection(all_bricks), autolim=False)
+    ax1.set_xlim(0, nx)
+    ax1.set_ylim(0, ny)
+    ax1.set_zlim(0, nz)
+    ax1.set_box_aspect((nx, ny, nz * 1.2))
+    ax1.set_title(f"{model_name} — Full View ({total_bricks} Bricks)")
 
-legend_items = [
-    Patch(facecolor=color, edgecolor="black", label=name)
-    for name, _, _, color in BRICK_CATALOG
-] + [
-    Patch(facecolor="#ffe600", edgecolor="black", label="Overhang (<50%)"),
-    Patch(facecolor="#00e5ff", edgecolor="black", label="Hanging (Clutch Power)"),
-    Patch(facecolor="#ff00ff", edgecolor="black", label="Floating Island"),
-]
-fig.legend(handles=legend_items, loc="lower center", ncol=6, frameon=True)
+    ax2 = fig.add_subplot(122, projection="3d")
+    if cutaway_bricks:
+        ax2.add_collection3d(build_brick_collection(cutaway_bricks), autolim=False)
+    ax2.set_xlim(0, nx)
+    ax2.set_ylim(0, ny)
+    ax2.set_zlim(0, nz)
+    ax2.set_box_aspect((nx, ny, nz * 1.2))
+    ax2.view_init(elev=15, azim=175)
+    ax2.set_title(f"Interior Cutaway (Sliced at X = {cut_x})")
 
-plt.tight_layout(rect=[0, 0.10, 1, 1])
-plt.show()
+    legend_items = [
+        Patch(facecolor=color, edgecolor="black", label=name)
+        for name, _, _, color in BRICK_CATALOG
+    ] + [
+        Patch(facecolor="#ffe600", edgecolor="black", label="Overhang (<50%)"),
+        Patch(facecolor="#00e5ff", edgecolor="black", label="Hanging (Clutch Power)"),
+        Patch(facecolor="#ff00ff", edgecolor="black", label="Floating Island"),
+    ]
+    fig.legend(handles=legend_items, loc="lower center", ncol=6, frameon=True)
+
+    plt.tight_layout(rect=[0, 0.10, 1, 1])
+    plt.show()
+
+
+def generate_lego_model(
+    stl_file,
+    target_size=24,
+    models_dir=MODELS_DIR,
+    rotate_x_90=False,
+    export_instructions=True,
+    stagger_seams=True,
+    enforce_symmetry=True,
+    symmetry_threshold=0.95,
+    fix_floating_bricks=True,
+    show_3d=True,
+    verbose=True,
+):
+    """
+    Converts an STL mesh into a structurally validated LEGO brick assembly.
+
+    Accepts either a filename inside `models_dir` or a full/relative path to an STL file.
+    Returns a dictionary containing all structural metrics, BOM, fidelity stats, and brick data.
+    """
+    start_time = time.perf_counter()
+
+    # 1. Load the STL mesh safely (supports both direct paths and MODELS_DIR filenames)
+    if os.path.isfile(stl_file):
+        stl_path = os.path.abspath(stl_file)
+    else:
+        stl_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), models_dir, stl_file)
+
+    model_name = os.path.basename(stl_path)
+    mesh = trimesh.load(stl_path, force="mesh")
+
+    if verbose:
+        print(f"Loaded '{model_name}' | Watertight: {mesh.is_watertight}")
+        if not mesh.is_watertight:
+            print("  [!] Warning: Mesh has holes. Voxel filling may have minor artifacts.")
+
+    # Optional: stand the model upright if exported Y-up
+    if rotate_x_90:
+        rot = trimesh.transformations.rotation_matrix(np.radians(90), [1, 0, 0])
+        mesh.apply_transform(rot)
+
+    # 2. Apply LEGO 5:6 aspect-ratio correction (Rule 4) & dynamic pitch scaling
+    mesh.apply_scale([1.0, 1.0, 5.0 / 6.0])
+    pitch = float(np.max(mesh.extents)) / target_size
+
+    voxel_grid = mesh.voxelized(pitch=pitch).fill()
+    matrix = voxel_grid.matrix
+    nx, ny, nz = matrix.shape
+    total_raw_voxels = int(np.sum(matrix))
+
+    if total_raw_voxels == 0:
+        raise ValueError("Voxel matrix is empty. Try increasing target_size or checking the STL file.")
+
+    # 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
+    pruned_voxels = 0
+    if fix_floating_bricks:
+        matrix, pruned_voxels = prune_detached_voxels(matrix)
+        total_raw_voxels = int(np.count_nonzero(matrix))
+
+    sym_x_score = axis_symmetry_score(matrix, axis=0)
+    sym_y_score = axis_symmetry_score(matrix, axis=1)
+    sym_x = enforce_symmetry and (sym_x_score >= symmetry_threshold)
+    sym_y = enforce_symmetry and (sym_y_score >= symmetry_threshold)
+
+    raw_bricks = []
+    brick_id_grid = np.full((nx, ny, nz), -1, dtype=int)
+    bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
+    anchored_overhang_bricks = 0
+
+    for z in range(nz):
+        layer = matrix[:, :, z].copy()
+        brick_priority = EVEN_BRICKS if z % 2 == 0 else ODD_BRICKS
+        reverse_scan = stagger_seams and (z % 2 == 1)
+
+        has_below = matrix[:, :, z - 1] if z > 0 else np.ones((nx, ny), dtype=bool)
+        has_above = matrix[:, :, z + 1] if z + 1 < nz else np.zeros((nx, ny), dtype=bool)
+        vert_supported = has_below | has_above
+        risk_mask = (
+            (layer & (~vert_supported))
+            if (fix_floating_bricks and z > 0)
+            else np.zeros((nx, ny), dtype=bool)
+        )
+
+        # Pass tuple: (use_symmetry, anchor_mode, require_bridge, avoid_orphans)
+        pass_plan = []
+        if fix_floating_bricks and z > 0:
+            if sym_x or sym_y:
+                pass_plan.extend([
+                    (True, "stable", False, True),
+                    (True, "any",    False, True),
+                ])
+            pass_plan.extend([
+                (False, "stable", False, True),
+                (False, "any",    False, True),
+                (False, "any",    False, False),
+            ])
+
+        if sym_x or sym_y:
+            if stagger_seams and z > 0:
+                pass_plan.append((True, None, True, True))
+            pass_plan.extend([(True, None, False, True), (True, None, False, False)])
+
+        if stagger_seams and z > 0:
+            pass_plan.append((False, None, True, True))
+        pass_plan.extend([(False, None, False, True), (False, None, False, False)])
+
+        for use_sym, anchor_mode, require_bridge, avoid_orphans in pass_plan:
+            if not np.any(layer):
+                break
+            if anchor_mode and not np.any(risk_mask):
+                continue
+
+            for name, bw, bh, cells, verts, color in brick_priority:
+                if (avoid_orphans or anchor_mode) and len(cells) == 1:
+                    continue
+                ox0, oy0 = cells[0]
+
+                x_iter = range(nx - bw, -1, -1) if reverse_scan else range(nx - bw + 1)
+                y_iter = range(ny - bh, -1, -1) if reverse_scan else range(ny - bh + 1)
+
+                for x in x_iter:
+                    for y in y_iter:
+                        if not layer[x + ox0, y + oy0]:
+                            continue
+                        if not all(layer[x + ox, y + oy] for ox, oy in cells):
+                            continue
+
+                        if use_sym:
+                            res = get_symmetric_group(x, y, bw, bh, cells, verts, nx, ny, sym_x, sym_y)
+                            if res is None:
+                                continue
+                            group, used_cells = res
+                            if not all(layer[cx, cy] for cx, cy in used_cells):
+                                continue
+                        else:
+                            group = [(x, y, cells, verts)]
+                            used_cells = {(x + ox, y + oy) for ox, oy in cells}
+
+                        if anchor_mode:
+                            valid_anchor = True
+                            for mx, my, m_cells, _ in group:
+                                if not any(risk_mask[mx + ox, my + oy] for ox, oy in m_cells):
+                                    valid_anchor = False
+                                    break
+                                if anchor_mode == "stable":
+                                    below_cnt = sum(1 for ox, oy in m_cells if has_below[mx + ox, my + oy])
+                                    if (below_cnt / len(m_cells)) < 0.5:
+                                        valid_anchor = False
+                                        break
+                                else:
+                                    if not any(vert_supported[mx + ox, my + oy] for ox, oy in m_cells):
+                                        valid_anchor = False
+                                        break
+                            if not valid_anchor:
+                                continue
+
+                        if require_bridge and not all(
+                            bridges_seams(brick_id_grid, mx, my, z, m_cells)
+                            for mx, my, m_cells, _ in group
+                        ):
+                            continue
+                        if avoid_orphans and creates_orphan(layer, 0, 0, used_cells):
+                            continue
+
+                        for mx, my, m_cells, m_verts in group:
+                            brick_id = len(raw_bricks)
+                            raw_bricks.append({
+                                "x": mx, "y": my, "z": z, "name": name,
+                                "cells": m_cells, "verts": m_verts, "base_color": color
+                            })
+                            bom_counts[name] += 1
+                            if anchor_mode:
+                                anchored_overhang_bricks += 1
+                            for ox, oy in m_cells:
+                                layer[mx + ox, my + oy] = False
+                                risk_mask[mx + ox, my + oy] = False
+                                brick_id_grid[mx + ox, my + oy, z] = brick_id
+
+    # 4B. Post-BFS Seam-Stitch Repair & Final Connectivity
+    stitched_repairs = 0
+    if fix_floating_bricks:
+        raw_bricks, brick_id_grid, stitched_repairs = repair_floating_seams(
+            raw_bricks, brick_id_grid, nx, ny, nz, EVEN_BRICKS, ODD_BRICKS
+        )
+
+    bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
+    for b in raw_bricks:
+        bom_counts[b["name"]] += 1
+
+    adj, grounded, island_sizes = compute_bfs_grounding(raw_bricks, brick_id_grid, nz)
+
+    # Final 4-Tier Structural Classification (keeps 6-tuple format for 3D viewer)
+    all_bricks = []
+    instruction_bricks = []
+    stability_counts = {"stable": 0, "overhang": 0, "hanging": 0, "floating": 0}
+    single_stud_pivots = 0
+
+    for i, b in enumerate(raw_bricks):
+        x, y, z, cells = b["x"], b["y"], b["z"], b["cells"]
+        n_studs = len(cells)
+
+        bottom_studs = (
+            sum(1 for ox, oy in cells if brick_id_grid[x + ox, y + oy, z - 1] != -1)
+            if z > 0 else n_studs
+        )
+        top_studs = (
+            sum(1 for ox, oy in cells if brick_id_grid[x + ox, y + oy, z + 1] != -1)
+            if z + 1 < nz else 0
+        )
+
+        if not grounded[i]:
+            status = "floating"
+            display_color = "#ff00ff"  # Neon Magenta: truly detached
+        elif z == 0:
+            status = "stable"
+            display_color = b["base_color"]
+        elif bottom_studs == 0:
+            status = "hanging"
+            display_color = "#00e5ff"  # Cyan: hangs via clutch power from z + 1
+        elif (bottom_studs / n_studs) < 0.5:
+            status = "overhang"
+            display_color = "#ffe600"  # Bright Yellow: <50% bottom support
+        else:
+            status = "stable"
+            display_color = b["base_color"]
+
+        if grounded[i] and z > 0 and (bottom_studs + top_studs) == 1:
+            single_stud_pivots += 1
+
+        all_bricks.append((x, y, z, b["verts"], display_color, status))
+        instruction_bricks.append({
+            "x": x, "y": y, "z": z, "name": b["name"],
+            "cells": cells, "verts": b["verts"],
+            "color": display_color, "status": status
+        })
+        stability_counts[status] += 1
+
+    elapsed_ms = (time.perf_counter() - start_time) * 1000
+    total_bricks = len(all_bricks)
+    grounded_count = sum(grounded)
+    reduction_pct = 100.0 * (1.0 - total_bricks / total_raw_voxels) if total_raw_voxels else 0.0
+    grounded_pct = 100.0 * grounded_count / total_bricks if total_bricks else 0.0
+    stable_pct = 100.0 * stability_counts["stable"] / total_bricks if total_bricks else 0.0
+    avg_connections = sum(len(neighbors) for neighbors in adj) / total_bricks if total_bricks else 0.0
+
+    # Cross-layer interlocking metrics (evaluated on layers above baseplate z > 0)
+    bricks_above_base = 0
+    bridging_bricks = 0
+    exact_aligned_stacks = 0
+
+    for b in raw_bricks:
+        x, y, z, cells = b["x"], b["y"], b["z"], b["cells"]
+        if z == 0:
+            continue
+        bricks_above_base += 1
+        below_ids = {
+            brick_id_grid[x + ox, y + oy, z - 1]
+            for ox, oy in cells
+            if brick_id_grid[x + ox, y + oy, z - 1] != -1
+        }
+        if len(below_ids) >= 2:
+            bridging_bricks += 1
+        elif len(below_ids) == 1 and len(cells) > 1:
+            b_below = raw_bricks[next(iter(below_ids))]
+            curr_footprint = {(x + ox, y + oy) for ox, oy in cells}
+            below_footprint = {(b_below["x"] + ox, b_below["y"] + oy) for ox, oy in b_below["cells"]}
+            if curr_footprint == below_footprint:
+                exact_aligned_stacks += 1
+
+    interlock_rate = (100.0 * bridging_bricks / bricks_above_base) if bricks_above_base else 0.0
+    fidelity = compute_shape_fidelity(mesh, matrix)
+
+    # 5. Print Engineering Report
+    if verbose:
+        print("\n=== STL TO LEGO ENGINEERING REPORT ===")
+        print(f"Processing time:           {elapsed_ms:.1f} ms")
+        print(f"Grid dimensions (X, Y, Z): {nx} x {ny} x {nz}")
+        print(f"Symmetry (X / Y):          X={sym_x_score*100:.1f}% ({'ON' if sym_x else 'OFF'}), Y={sym_y_score*100:.1f}% ({'ON' if sym_y else 'OFF'})")
+        print(f"Raw 1x1 voxels:            {total_raw_voxels}")
+        print(f"Total merged bricks:       {total_bricks} ({reduction_pct:.1f}% reduction)")
+        print("\nGraph Connectivity & Structural Breakdown:")
+        print(f"  - Grounded bricks:              {grounded_count} / {total_bricks} ({grounded_pct:.1f}%)")
+        print(f"  - Disconnected islands:         {len(island_sizes)} {f'(sizes: {island_sizes})' if island_sizes else ''}")
+        print(f"  - Floating auto-repair:         pruned={pruned_voxels} voxels, anchored={anchored_overhang_bricks} bricks, stitched={stitched_repairs} patches")
+        print(f"  - Avg neighbor links / brick:   {avg_connections:.2f}")
+        print(f"  - Cross-layer bridging (z>0):   {bridging_bricks} / {bricks_above_base} ({interlock_rate:.1f}%)")
+        print(f"  - Exact un-staggered stacks:    {exact_aligned_stacks} (identical footprint over z-1)")
+        print(f"  - Single-stud pivot risks:      {single_stud_pivots} (held by only 1 stud total)")
+        print(f"  - Stable   (>=50% bottom):      {stability_counts['stable']} ({stable_pct:.1f}%)")
+        print(f"  - Overhang (<50% bottom):       {stability_counts['overhang']} [YELLOW]")
+        print(f"  - Hanging  (clutch from z+1):   {stability_counts['hanging']} [CYAN]")
+        print(f"  - Floating (detached island):   {stability_counts['floating']} [MAGENTA]")
+        print("\nBill of Materials:")
+        for brick_type, count in bom_counts.items():
+            pct = (100.0 * count / total_bricks) if total_bricks else 0.0
+            print(f"  - {brick_type}: {count:4d} ({pct:.1f}%)")
+        print("\nShape Fidelity (vs. Original STL):")
+        print(f"  - Overall shape fidelity:       {fidelity['fidelity_pct']:.2f}%")
+        print(f"  - Mean surface error:           {fidelity['mean_err']:.3f} studs")
+        print(f"  - 95th-percentile error (HD95): {fidelity['p95_err']:.3f} studs")
+        if fidelity["vol_ratio"] is not None:
+            print(f"  - Volume ratio (LEGO / STL):    {fidelity['vol_ratio']:.2f}x (watertight)")
+        else:
+            print("  - Volume ratio (LEGO / STL):    N/A (non-watertight mesh)")
+
+    # 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
+    pdf_path = None
+    if export_instructions:
+        pdf_path = generate_instruction_pdf(
+            instruction_bricks=instruction_bricks,
+            grid_dims=(nx, ny, nz),
+            brick_catalog=BRICK_CATALOG,
+            bom_counts=bom_counts,
+            model_name=model_name,
+        )
+
+    # 6 & 7. Optional 3D Preview
+    if show_3d:
+        plot_lego_preview(all_bricks, (nx, ny, nz), model_name)
+
+    return {
+        "model_name": model_name,
+        "stl_path": stl_path,
+        "watertight": bool(mesh.is_watertight),
+        "elapsed_ms": elapsed_ms,
+        "grid_dims": (nx, ny, nz),
+        "symmetry": {
+            "x_score": sym_x_score,
+            "y_score": sym_y_score,
+            "x_active": sym_x,
+            "y_active": sym_y,
+        },
+        "raw_voxels": total_raw_voxels,
+        "total_bricks": total_bricks,
+        "reduction_pct": reduction_pct,
+        "grounded_bricks": grounded_count,
+        "grounded_pct": grounded_pct,
+        "disconnected_islands": len(island_sizes),
+        "island_sizes": island_sizes,
+        "repair_stats": {
+            "pruned_voxels": pruned_voxels,
+            "anchored_bricks": anchored_overhang_bricks,
+            "stitched_patches": stitched_repairs,
+        },
+        "avg_connections": avg_connections,
+        "bridging_bricks": bridging_bricks,
+        "bricks_above_base": bricks_above_base,
+        "interlock_rate": interlock_rate,
+        "exact_aligned_stacks": exact_aligned_stacks,
+        "single_stud_pivots": single_stud_pivots,
+        "stability_counts": stability_counts,
+        "stable_pct": stable_pct,
+        "bom": bom_counts,
+        "fidelity": fidelity,
+        "pdf_path": pdf_path,
+        "all_bricks": all_bricks,
+        "instruction_bricks": instruction_bricks,
+    }
+
+
+if __name__ == "__main__":
+    generate_lego_model(
+        stl_file=STL_FILE,
+        target_size=TARGET_SIZE,
+        models_dir=MODELS_DIR,
+        rotate_x_90=ROTATE_X_90,
+        export_instructions=EXPORT_INSTRUCTIONS,
+        stagger_seams=STAGGER_SEAMS,
+        enforce_symmetry=ENFORCE_SYMMETRY,
+        symmetry_threshold=SYMMETRY_THRESHOLD,
+        fix_floating_bricks=FIX_FLOATING_BRICKS,
+        show_3d=True,
+        verbose=True,
+    )
