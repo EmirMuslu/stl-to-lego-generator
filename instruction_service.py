@@ -1,7 +1,7 @@
 import os
 import time
 from collections import defaultdict
-import matplotlib.pyplot as plt 
+import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.patches import Polygon, Circle, Rectangle
 
@@ -81,7 +81,8 @@ def generate_instruction_pdf(
 
         ax.text(
             0.5, 0.6,
-            "Build Tip: Match each colored brick against the grayed-out outline of the floor below.",
+            "Build Tip: Match each colored brick against the grayed-out outline of the floor below. "
+            "Alert-colored bricks are labeled with their brick type directly on the grid.",
             fontsize=10, style="italic", color="#666666",
         )
 
@@ -115,6 +116,7 @@ def generate_instruction_pdf(
             # 2. Draw Current Layer (z) in full color + optional stud circles
             layer_counts = defaultdict(int)
             layer_warnings = defaultdict(int)
+            layer_warning_types = defaultdict(lambda: defaultdict(int))
 
             for b in curr_bricks:
                 bx, by = b["x"], b["y"]
@@ -147,6 +149,18 @@ def generate_instruction_pdf(
                 layer_counts[b["name"]] += 1
                 if b["status"] != "stable":
                     layer_warnings[b["status"]] += 1
+                    layer_warning_types[b["status"]][b["name"]] += 1
+
+                    # Label special-colored bricks directly on the blueprint
+                    cx = sum(bx + ox + 0.5 for ox, _ in b["cells"]) / len(b["cells"])
+                    cy = sum(by + oy + 0.5 for _, oy in b["cells"]) / len(b["cells"])
+                    ax_grid.text(
+                        cx, cy, b["name"],
+                        ha="center", va="center",
+                        fontsize=6.5, fontweight="bold", color="#111111",
+                        bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.72),
+                        zorder=5,
+                    )
 
             # Configure 2D blueprint grid & rulers
             ax_grid.set_xlim(0, nx)
@@ -178,24 +192,24 @@ def generate_instruction_pdf(
             )
             ax_side.text(0.5, 0.90, "Parts This Step", ha="center", fontsize=11, fontweight="bold", color="#1d3557")
 
-            sy = 0.82
+            sy = 0.83
             for name in catalog_order:
                 cnt = layer_counts.get(name, 0)
                 if cnt == 0:
                     continue
                 ax_side.add_patch(
-                    Rectangle((0.10, sy - 0.015), 0.18, 0.038, facecolor=catalog_colors[name], edgecolor="black")
+                    Rectangle((0.10, sy - 0.014), 0.18, 0.034, facecolor=catalog_colors[name], edgecolor="black")
                 )
-                ax_side.text(0.35, sy + 0.004, f"{name}", fontsize=10, fontweight="bold", va="center")
-                ax_side.text(0.88, sy + 0.004, f"x{cnt}", fontsize=10, ha="right", va="center", family="monospace")
-                sy -= 0.065
+                ax_side.text(0.35, sy + 0.003, f"{name}", fontsize=10, fontweight="bold", va="center")
+                ax_side.text(0.88, sy + 0.003, f"x{cnt}", fontsize=10, ha="right", va="center", family="monospace")
+                sy -= 0.056
 
-            # Show stability alerts on this floor if any exist
+            # Show stability alerts + exact brick type breakdown on this floor
             if layer_warnings:
-                sy -= 0.04
-                ax_side.plot([0.10, 0.90], [sy + 0.02, sy + 0.02], color="#cccccc", linewidth=0.8)
+                sy -= 0.025
+                ax_side.plot([0.10, 0.90], [sy + 0.015, sy + 0.015], color="#cccccc", linewidth=0.8)
                 ax_side.text(0.5, sy - 0.015, "Layer Alerts", ha="center", fontsize=10, fontweight="bold", color="#b00020")
-                sy -= 0.065
+                sy -= 0.055
                 alert_styles = [
                     ("overhang", "#ffe600", "Overhang"),
                     ("hanging",  "#00e5ff", "Hanging"),
@@ -203,9 +217,19 @@ def generate_instruction_pdf(
                 ]
                 for key, col, label in alert_styles:
                     if layer_warnings[key] > 0:
-                        ax_side.add_patch(Rectangle((0.10, sy - 0.014), 0.14, 0.032, facecolor=col, edgecolor="black"))
-                        ax_side.text(0.30, sy + 0.002, f"{label}: {layer_warnings[key]}", fontsize=9.5, va="center")
-                        sy -= 0.055
+                        ax_side.add_patch(Rectangle((0.10, sy - 0.012), 0.14, 0.028, facecolor=col, edgecolor="black"))
+                        ax_side.text(0.30, sy + 0.002, f"{label}: {layer_warnings[key]}", fontsize=9.5, fontweight="bold", va="center")
+                        sy -= 0.036
+
+                        # Breakdown of brick types for this alert (e.g., "2x4 x1, 1x2 x2")
+                        type_counts = layer_warning_types[key]
+                        parts = [f"{n} x{type_counts[n]}" for n in catalog_order if type_counts[n] > 0]
+                        # Wrap 2 items per line so long lists stay inside the sidebar
+                        for i in range(0, len(parts), 2):
+                            line = ", ".join(parts[i:i + 2])
+                            ax_side.text(0.14, sy + 0.004, line, fontsize=8.5, color="#333333", family="monospace", va="center")
+                            sy -= 0.032
+                        sy -= 0.012
 
             plt.tight_layout()
             pdf.savefig(fig)

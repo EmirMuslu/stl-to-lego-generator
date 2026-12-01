@@ -61,16 +61,15 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
 
 ## Key Engine Features
 
-* **5:6 LEGO Aspect-Ratio Voxelization:** Compensates for standard LEGO brick proportions (8 mm stud pitch vs. 9.6 mm brick height) and handles both watertight and non-watertight meshes safely.
-* **9-Brick Catalog with Anti-Orphan Packing:** Packs `2x6`, `2x4`, `2x3`, `2x2`, `1x4`, `2x2L` (4 corner rotations), `1x3`, `1x2`, and `1x1` bricks while avoiding isolated `1x1` orphans.
-* **Cross-Layer Seam Bridging (`STAGGER_SEAMS`):** Alternates brick orientation and scan direction across layers and prioritizes bricks that lock together at least two distinct bricks on `z - 1`.
-* **Automatic Symmetry Enforcement (`ENFORCE_SYMMETRY`):** Measures X/Y mirror overlap on the voxel grid and mirrors brick placements automatically when overlap exceeds `SYMMETRY_THRESHOLD`.
-* **3-Stage Floating-Brick Auto-Repair (`FIX_FLOATING_BRICKS`):**
+- **5:6 LEGO Aspect-Ratio Voxelization:** Compensates for standard LEGO brick proportions (8 mm stud pitch vs. 9.6 mm brick height) and handles both watertight and non-watertight meshes safely.
+- **9-Brick Catalog with Anti-Orphan Packing:** Packs `2x6`, `2x4`, `2x3`, `2x2`, `1x4`, `2x2L` (4 corner rotations), `1x3`, `1x2`, and `1x1` bricks while avoiding isolated `1x1` orphans.
+- **Cross-Layer Seam Bridging (`STAGGER_SEAMS`):** Alternates brick orientation and scan direction across layers and prioritizes bricks that lock together at least two distinct bricks on `z - 1`.
+- **Automatic Symmetry Enforcement (`ENFORCE_SYMMETRY`):** Measures X/Y mirror overlap on the voxel grid and mirrors brick placements automatically when overlap exceeds `SYMMETRY_THRESHOLD`.
+- **3-Stage Floating-Brick Auto-Repair (`FIX_FLOATING_BRICKS`):**
   1. *Detached Voxel Pruning:* Removes stray STL voxel clusters disconnected from `z = 0`.
   2. *Overhang Anchoring:* Prioritizes bricks that anchor unsupported overhang voxels into vertically supported studs.
   3. *Post-BFS Seam-Stitching:* Dissolves any remaining floating bricks with grounded same-layer neighbors and re-packs the local patch across the seam to achieve 100% grounding without altering model geometry.
-* **Shape Fidelity Metrics:** Samples 2,500 points on the original `.stl` surface to report Mean Surface Error (studs), 95th-percentile Hausdorff error (`HD95`), Overall Shape Fidelity (%), and watertight LEGO-to-STL Volume Ratio.
-
+- **Shape Fidelity Metrics:** Samples 2,500 points on the original `.stl` surface to report Mean Surface Error (studs), 95th-percentile Hausdorff error (`HD95`), Overall Shape Fidelity (%), and watertight LEGO-to-STL Volume Ratio.
 ---
 
 ## Project Structure
