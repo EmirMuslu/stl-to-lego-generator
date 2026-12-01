@@ -10,7 +10,7 @@ A Python tool that converts 3D `.stl` mesh files into structurally grounded, bui
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/vanillla-frog/stl-to-lego-generator.git
+git clone https://github.com/EmirMuslu/stl-to-lego-generator.git
 cd stl-to-lego-generator
 ```
 
