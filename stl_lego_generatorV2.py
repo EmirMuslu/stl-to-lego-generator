@@ -7,19 +7,22 @@ import numpy as np
 import trimesh
 from matplotlib.patches import Patch
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from scipy.ndimage import binary_erosion
 
 from instruction_service import generate_instruction_pdf
 
 # ================= DEFAULT CLI SETTINGS =================
 MODELS_DIR = "stl_files"      # Directory of .stl files
-STL_FILE = "cup_p.stl"     # Filename inside MODELS_DIR, or a full path to an .stl file
-TARGET_SIZE = 24              # Longest side in LEGO studs (12-24 for fast preview)
+STL_FILE = "anubis-bust.stl"        # Filename inside MODELS_DIR, or a full path to an .stl file
+TARGET_SIZE = 48              # Longest side in LEGO studs (12-24 for fast preview)
 ROTATE_X_90 = False           # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True    # Create instruction PDF using instruction_service.py
 STAGGER_SEAMS = True          # Rule 5: Prioritize cross-layer seam bridging (running bond)
 ENFORCE_SYMMETRY = True       # Rule 6: Mirror placements automatically on symmetric models
 SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0-1.0) to treat an axis as symmetric
 FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
+HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D erosion
+WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
 # ========================================================
 
 # Master Brick Catalog: (name, shape_type, params, color)
@@ -485,7 +488,7 @@ def build_brick_collection(brick_list):
     return Poly3DCollection(faces, facecolors=face_colors, edgecolors="black", linewidths=0.45)
 
 
-def plot_lego_preview(all_bricks, grid_dims, model_name):
+def plot_lego_preview(all_bricks, grid_dims, model_name, mode_label="Solid"):
     """Displays side-by-side Full View and Interior Cutaway 3D Matplotlib preview."""
     nx, ny, nz = grid_dims
     total_bricks = len(all_bricks)
@@ -501,7 +504,7 @@ def plot_lego_preview(all_bricks, grid_dims, model_name):
     ax1.set_ylim(0, ny)
     ax1.set_zlim(0, nz)
     ax1.set_box_aspect((nx, ny, nz * 1.2))
-    ax1.set_title(f"{model_name} — Full View ({total_bricks} Bricks)")
+    ax1.set_title(f"{model_name} — {mode_label} ({total_bricks} Bricks)")
 
     ax2 = fig.add_subplot(122, projection="3d")
     if cutaway_bricks:
@@ -537,6 +540,8 @@ def generate_lego_model(
     enforce_symmetry=True,
     symmetry_threshold=0.95,
     fix_floating_bricks=True,
+    hollow_interior=False,
+    wall_thickness=2,
     show_3d=True,
     verbose=True,
 ):
@@ -572,12 +577,27 @@ def generate_lego_model(
     pitch = float(np.max(mesh.extents)) / target_size
 
     voxel_grid = mesh.voxelized(pitch=pitch).fill()
-    matrix = voxel_grid.matrix
+    matrix = voxel_grid.matrix.copy()
     nx, ny, nz = matrix.shape
-    total_raw_voxels = int(np.sum(matrix))
+    solid_voxels = int(np.sum(matrix))
 
-    if total_raw_voxels == 0:
+    if solid_voxels == 0:
         raise ValueError("Voxel matrix is empty. Try increasing target_size or checking the STL file.")
+
+    # 2B. Optional Interior Hollowing via 3D Morphological Erosion (Rule 8)
+    removed_voxels = 0
+    if hollow_interior and wall_thickness > 0:
+        structure = np.ones((3, 3, 3), dtype=bool)
+        interior_core = binary_erosion(
+            matrix,
+            structure=structure,
+            iterations=wall_thickness,
+            border_value=0,  # Keeps outer boundary, roof, and ground base sealed
+        )
+        matrix = matrix & (~interior_core)
+        removed_voxels = int(np.count_nonzero(interior_core))
+
+    total_raw_voxels = int(np.count_nonzero(matrix))
 
     # 4A. Pack all layers & record brick IDs in a 3D grid (for graph building)
     pruned_voxels = 0
@@ -766,7 +786,7 @@ def generate_lego_model(
     elapsed_ms = (time.perf_counter() - start_time) * 1000
     total_bricks = len(all_bricks)
     grounded_count = sum(grounded)
-    reduction_pct = 100.0 * (1.0 - total_bricks / total_raw_voxels) if total_raw_voxels else 0.0
+    reduction_pct = 100.0 * (1.0 - total_bricks / solid_voxels) if solid_voxels else 0.0
     grounded_pct = 100.0 * grounded_count / total_bricks if total_bricks else 0.0
     stable_pct = 100.0 * stability_counts["stable"] / total_bricks if total_bricks else 0.0
     avg_connections = sum(len(neighbors) for neighbors in adj) / total_bricks if total_bricks else 0.0
@@ -797,15 +817,23 @@ def generate_lego_model(
 
     interlock_rate = (100.0 * bridging_bricks / bricks_above_base) if bricks_above_base else 0.0
     fidelity = compute_shape_fidelity(mesh, matrix)
+    is_hollow = hollow_interior and wall_thickness > 0
+    mode_label = f"Hollow ({wall_thickness}-stud wall)" if is_hollow else "Solid"
 
     # 5. Print Engineering Report
     if verbose:
-        print("\n=== STL TO LEGO ENGINEERING REPORT ===")
+        print(f"\n=== STL TO LEGO ENGINEERING REPORT [{mode_label}] ===")
         print(f"Processing time:           {elapsed_ms:.1f} ms")
         print(f"Grid dimensions (X, Y, Z): {nx} x {ny} x {nz}")
         print(f"Symmetry (X / Y):          X={sym_x_score*100:.1f}% ({'ON' if sym_x else 'OFF'}), Y={sym_y_score*100:.1f}% ({'ON' if sym_y else 'OFF'})")
-        print(f"Raw 1x1 voxels:            {total_raw_voxels}")
-        print(f"Total merged bricks:       {total_bricks} ({reduction_pct:.1f}% reduction)")
+        if is_hollow:
+            print(f"Original solid voxels:     {solid_voxels}")
+            print(f"Core voxels removed:       {removed_voxels} ({100.0 * removed_voxels / solid_voxels:.1f}% volume saved)")
+            print(f"Remaining shell voxels:    {total_raw_voxels}")
+            print(f"Total merged bricks:       {total_bricks} ({reduction_pct:.1f}% reduction vs. solid)")
+        else:
+            print(f"Raw 1x1 voxels:            {total_raw_voxels}")
+            print(f"Total merged bricks:       {total_bricks} ({reduction_pct:.1f}% reduction)")
         print("\nGraph Connectivity & Structural Breakdown:")
         print(f"  - Grounded bricks:              {grounded_count} / {total_bricks} ({grounded_pct:.1f}%)")
         print(f"  - Disconnected islands:         {len(island_sizes)} {f'(sizes: {island_sizes})' if island_sizes else ''}")
@@ -844,12 +872,20 @@ def generate_lego_model(
 
     # 6 & 7. Optional 3D Preview
     if show_3d:
-        plot_lego_preview(all_bricks, (nx, ny, nz), model_name)
+        plot_lego_preview(all_bricks, (nx, ny, nz), model_name, mode_label=mode_label)
 
     return {
         "model_name": model_name,
         "stl_path": stl_path,
         "watertight": bool(mesh.is_watertight),
+        "mode_label": mode_label,
+        "hollow": {
+            "enabled": is_hollow,
+            "wall_thickness": wall_thickness if is_hollow else 0,
+            "solid_voxels": solid_voxels,
+            "removed_voxels": removed_voxels,
+            "volume_saved_pct": (100.0 * removed_voxels / solid_voxels) if solid_voxels else 0.0,
+        },
         "elapsed_ms": elapsed_ms,
         "grid_dims": (nx, ny, nz),
         "symmetry": {
@@ -897,6 +933,8 @@ if __name__ == "__main__":
         enforce_symmetry=ENFORCE_SYMMETRY,
         symmetry_threshold=SYMMETRY_THRESHOLD,
         fix_floating_bricks=FIX_FLOATING_BRICKS,
+        hollow_interior=HOLLOW_INTERIOR,
+        wall_thickness=WALL_THICKNESS,
         show_3d=True,
         verbose=True,
     )
