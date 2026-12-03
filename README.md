@@ -53,6 +53,9 @@ STAGGER_SEAMS = True          # Rule 5: Prioritize cross-layer seam bridging (ru
 ENFORCE_SYMMETRY = True       # Rule 6: Mirror placements automatically on symmetric models
 SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0–1.0) to treat an axis as symmetric
 FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
+HOLLOW_INTERIOR = False        # Rule 8: Carve out unseen interior core via 3D erosion
+WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
+EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
 ```
 
 Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
@@ -70,6 +73,25 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
   2. *Overhang Anchoring:* Prioritizes bricks that anchor unsupported overhang voxels into vertically supported studs.
   3. *Post-BFS Seam-Stitching:* Dissolves any remaining floating bricks with grounded same-layer neighbors and re-packs the local patch across the seam to achieve 100% grounding without altering model geometry.
 - **Shape Fidelity Metrics:** Samples 2,500 points on the original `.stl` surface to report Mean Surface Error (studs), 95th-percentile Hausdorff error (`HD95`), Overall Shape Fidelity (%), and watertight LEGO-to-STL Volume Ratio.
+- **Optional Hollow-Shell Interior Carving (`HOLLOW_INTERIOR`):** Applies 3D binary erosion (`scipy.ndimage.binary_erosion`) to carve out enclosed interior cores while preserving a structural outer shell (`WALL_THICKNESS`), cutting brick count and real-world part cost on dense models.
+---
+
+## BrickLink Studio & LDraw CAD Export (`ldraw_service.py`)
+
+When `EXPORT_LDRAW = True` is enabled, the generator exports the finished brick assembly as a standard **LDraw (`.ldr`)** 3D CAD file inside `ldraw_exports/<model>.ldr`—ready to open directly in **BrickLink Studio**, LeoCAD, or LDView with zero extra dependencies.
+
+### Key Capabilities
+- **Official Part & Grid Alignment:** Maps every brick in the assembly to its real-world LEGO part ID and calibrates corner brick origins and rotations so every stud snaps flush with zero overlap or collision warnings.
+- **Automatic Layer Step Grouping:** Splits the exported file by vertical layer (`Z`), so BrickLink Studio automatically recognizes the bottom-to-top build sequence.
+
+### What You Can Do in BrickLink Studio
+1. **Inspect in Interactive 3D:** Open `ldraw_exports/<model>.ldr` in [BrickLink Studio](https://www.bricklink.com/v3/studio/download.page) to rotate, zoom, and verify stud connections and collision-free fit in 3D.
+2. **Recolor the Entire Build:** Replace the generator's diagnostic size-based colors with any real LEGO palette—paint sections with the Paint tool, swap matching colors via **Select → By Color**, or press `Ctrl + A` to turn the model into a single display color (such as Light Bluish Gray or White).
+3. **Generate 3D Instructions & Renders:** Use Studio's **Instruction Maker** to lay out custom printable manuals from the exported layer steps, create photorealistic renders, or check real-world BrickLink part pricing and availability.
+
+| Interactive 3D CAD View & Recoloring | Auto-Generated 3D Step Instructions |
+| :---: | :---: |
+| ![BrickLink Studio 3D Model View](docs/images/brick_link.png) | ![BrickLink Studio Instruction Maker](docs/images/instructions_bricklink.png) |
 ---
 
 ## Project Structure
@@ -81,6 +103,8 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
 | **`instruction_service.py`** | Standalone PDF export service called by `V2`. Generates a multi-page blueprint manual with a cover page, full BOM, per-step parts sidebar, stability alerts, and grayed-out ghost layers (`z - 1`). |
 | **`stl_files/`** | Input directory storing the `.stl` 3D models used by the generator. |
 | **`instruction_pdf/`** | Output directory where generated `<model>_instructions.pdf` build manuals are saved. |
+| **`ldraw_service.py`** | Standalone CAD export service called by `V2`. Exports the brick assembly as a collision-free LDraw (`.ldr`) file with layer-by-layer build steps for BrickLink Studio. |
+| **`ldraw_exports/`** | Output directory where generated `<model>.ldr` CAD files are saved. |
 | **`requirements.txt`** | Exact Python library versions needed to recreate the virtual environment. |
 
 ### Experiments & Early Prototypes
@@ -100,3 +124,7 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
 * **Yellow (`#ffe600`):** Overhang warning (`< 50%` bottom support, still grounded).
 * **Cyan (`#00e5ff`):** Hanging brick (no support below, held via clutch power from `z + 1`).
 * **Magenta (`#ff00ff`):** Floating island (completely disconnected from the base layer in the BFS stud graph).
+
+---
+
+*Disclaimer: LEGO® and BrickLink® are trademarks of the LEGO Group of Companies, which does not sponsor, authorize, or endorse this project.*

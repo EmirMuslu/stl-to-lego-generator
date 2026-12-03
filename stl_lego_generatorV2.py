@@ -10,10 +10,11 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.ndimage import binary_erosion
 
 from instruction_service import generate_instruction_pdf
+from ldraw_service import export_ldraw_model
 
 # ================= DEFAULT CLI SETTINGS =================
 MODELS_DIR = "stl_files"      # Directory of .stl files
-STL_FILE = "anubis-bust.stl"        # Filename inside MODELS_DIR, or a full path to an .stl file
+STL_FILE = "anubis-bust.stl"  # Filename inside MODELS_DIR, or a full path to an .stl file
 TARGET_SIZE = 48              # Longest side in LEGO studs (12-24 for fast preview)
 ROTATE_X_90 = False           # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True    # Create instruction PDF using instruction_service.py
@@ -23,6 +24,7 @@ SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0-1.0) to treat an axis as 
 FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
 HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D erosion
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
+EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
 # ========================================================
 
 # Master Brick Catalog: (name, shape_type, params, color)
@@ -536,6 +538,7 @@ def generate_lego_model(
     models_dir=MODELS_DIR,
     rotate_x_90=False,
     export_instructions=True,
+    export_ldraw=True,
     stagger_seams=True,
     enforce_symmetry=True,
     symmetry_threshold=0.95,
@@ -859,7 +862,7 @@ def generate_lego_model(
         else:
             print("  - Volume ratio (LEGO / STL):    N/A (non-watertight mesh)")
 
-    # 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
+# 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
     pdf_path = None
     if export_instructions:
         pdf_path = generate_instruction_pdf(
@@ -867,6 +870,14 @@ def generate_lego_model(
             grid_dims=(nx, ny, nz),
             brick_catalog=BRICK_CATALOG,
             bom_counts=bom_counts,
+            model_name=model_name,
+        )
+
+    # 5C. Export LDraw CAD File (via ldraw_service)
+    ldr_path = None
+    if export_ldraw:
+        ldr_path = export_ldraw_model(
+            instruction_bricks=instruction_bricks,
             model_name=model_name,
         )
 
@@ -917,6 +928,7 @@ def generate_lego_model(
         "bom": bom_counts,
         "fidelity": fidelity,
         "pdf_path": pdf_path,
+        "ldr_path": ldr_path,
         "all_bricks": all_bricks,
         "instruction_bricks": instruction_bricks,
     }
@@ -937,4 +949,5 @@ if __name__ == "__main__":
         wall_thickness=WALL_THICKNESS,
         show_3d=True,
         verbose=True,
+        export_ldraw=EXPORT_LDRAW,
     )
