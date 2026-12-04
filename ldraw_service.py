@@ -22,8 +22,9 @@ ROT_90  = ( 0, 0,  1,  0, 1, 0, -1, 0,  0)
 ROT_180 = (-1, 0,  0,  0, 1, 0,  0, 0, -1)
 ROT_270 = ( 0, 0, -1,  0, 1, 0,  1, 0,  0)
 
-# Map V2 hex colors (catalog + stability alerts) to official LDraw color codes
+# Map V2 hex colors (catalog + stability alerts + AI palette) to official LDraw color codes
 HEX_TO_LDRAW_COLOR = {
+    # Original V2 catalog & stability alert colors
     "#9b2226": 320,  # Dark Red (2x6)
     "#e63946": 4,    # Red (2x4)
     "#f77f00": 25,   # Orange (2x3)
@@ -36,6 +37,25 @@ HEX_TO_LDRAW_COLOR = {
     "#ffe600": 14,   # Yellow (Overhang warning)
     "#00e5ff": 322,  # Medium Azure / Cyan (Hanging brick)
     "#ff00ff": 26,   # Magenta (Floating island)
+
+    # AI Semantic Coloring Palette (from color_service.py)
+    "#1b2a34": 0,    # Black
+    "#1e5aa8": 1,    # Blue
+    "#00852b": 2,    # Green
+    "#b40000": 4,    # Red
+    "#f2cd37": 14,   # Yellow
+    "#f4f4f4": 15,   # White
+    "#dec69c": 19,   # Tan
+    "#fe8a18": 25,   # Orange
+    "#958a73": 28,   # Dark Tan
+    "#582a12": 70,   # Reddish Brown
+    "#a0a5a9": 71,   # Light Bluish Gray
+    "#6c6e68": 72,   # Dark Bluish Gray
+    "#cc702a": 84,   # Medium Dark Flesh
+    "#f8bb3d": 191,  # Bright Light Orange
+    "#143044": 272,  # Dark Blue
+    "#184632": 288,  # Dark Green
+    "#720e0f": 320,  # Dark Red
 }
 
 

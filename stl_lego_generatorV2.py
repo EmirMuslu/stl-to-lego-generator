@@ -14,8 +14,8 @@ from ldraw_service import export_ldraw_model
 
 # ================= DEFAULT CLI SETTINGS =================
 MODELS_DIR = "stl_files"      # Directory of .stl files
-STL_FILE = "anubis-bust.stl"  # Filename inside MODELS_DIR, or a full path to an .stl file
-TARGET_SIZE = 48              # Longest side in LEGO studs (12-24 for fast preview)
+STL_FILE = "cup_p.stl"        # Filename inside MODELS_DIR, or a full path to an .stl file
+TARGET_SIZE = 24              # Longest side in LEGO studs (12-24 for fast preview)
 ROTATE_X_90 = False           # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True    # Create instruction PDF using instruction_service.py
 STAGGER_SEAMS = True          # Rule 5: Prioritize cross-layer seam bridging (running bond)
@@ -25,6 +25,7 @@ FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor 
 HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D erosion
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
 EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
+AI_AUTO_COLOR = False         # Use Gemini Vision to assign realistic LEGO colors
 # ========================================================
 
 # Master Brick Catalog: (name, shape_type, params, color)
@@ -547,6 +548,7 @@ def generate_lego_model(
     wall_thickness=2,
     show_3d=True,
     verbose=True,
+    ai_auto_color=AI_AUTO_COLOR,
 ):
     """
     Converts an STL mesh into a structurally validated LEGO brick assembly.
@@ -862,6 +864,18 @@ def generate_lego_model(
         else:
             print("  - Volume ratio (LEGO / STL):    N/A (non-watertight mesh)")
 
+# 5A. Optional AI Semantic Coloring (via color_service)
+    ai_color_plan = None
+    if ai_auto_color:
+        from color_service import apply_ai_colors
+        ai_color_plan = apply_ai_colors(instruction_bricks, matrix, os.path.basename(stl_path))
+        if ai_color_plan is not None:
+            for idx, ib in enumerate(instruction_bricks):
+                if "color_hex" in ib:
+                    ib["color"] = ib["color_hex"]
+                    x, y, z, verts, _, status = all_bricks[idx]
+                    all_bricks[idx] = (x, y, z, verts, ib["color_hex"], status)
+
 # 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
     pdf_path = None
     if export_instructions:
@@ -950,4 +964,5 @@ if __name__ == "__main__":
         show_3d=True,
         verbose=True,
         export_ldraw=EXPORT_LDRAW,
+        ai_auto_color=AI_AUTO_COLOR,
     )

@@ -45,17 +45,18 @@ Open **`stl_lego_generatorV2.py`** and edit the `# DEFAULT CLI SETTINGS` block a
 
 ```python
 MODELS_DIR = "stl_files"      # Directory of .stl files
-STL_FILE = "Trophy_2.stl"     # Filename inside MODELS_DIR, or a full path to an .stl file
-TARGET_SIZE = 24              # Longest side in LEGO studs (12–24 = fast, 48–64 = detailed)
-ROTATE_X_90 = False           # Set True if a model loads lying flat on its back
+STL_FILE = "cup_p.stl"        # Filename inside MODELS_DIR, or a full path to an .stl file
+TARGET_SIZE = 24              # Longest side in LEGO studs (12-24 for fast preview)
+ROTATE_X_90 = False           # Set to True if your model loads lying flat on its back
 EXPORT_INSTRUCTIONS = True    # Create instruction PDF using instruction_service.py
 STAGGER_SEAMS = True          # Rule 5: Prioritize cross-layer seam bridging (running bond)
 ENFORCE_SYMMETRY = True       # Rule 6: Mirror placements automatically on symmetric models
-SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0–1.0) to treat an axis as symmetric
+SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0-1.0) to treat an axis as symmetric
 FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
-HOLLOW_INTERIOR = False        # Rule 8: Carve out unseen interior core via 3D erosion
+HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D erosion
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
 EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
+AI_AUTO_COLOR = False         # Use Gemini Vision to assign realistic LEGO colors
 ```
 
 Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
@@ -74,6 +75,7 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
   3. *Post-BFS Seam-Stitching:* Dissolves any remaining floating bricks with grounded same-layer neighbors and re-packs the local patch across the seam to achieve 100% grounding without altering model geometry.
 - **Shape Fidelity Metrics:** Samples 2,500 points on the original `.stl` surface to report Mean Surface Error (studs), 95th-percentile Hausdorff error (`HD95`), Overall Shape Fidelity (%), and watertight LEGO-to-STL Volume Ratio.
 - **Optional Hollow-Shell Interior Carving (`HOLLOW_INTERIOR`):** Applies 3D binary erosion (`scipy.ndimage.binary_erosion`) to carve out enclosed interior cores while preserving a structural outer shell (`WALL_THICKNESS`), cutting brick count and real-world part cost on dense models.
+* **Basic AI Semantic Auto-Coloring (`color_service.py` — Off by Default):** Optional lightweight vision pass powered by the **Gemini API** (using Flash-Lite / Flash vision models) to identify the 3D model and assign basic vertical LEGO color zones across `.ldr`, PDF, and 3D preview outputs. Disabled by default via `AI_AUTO_COLOR = False`; requires a local `GEMINI_API_KEY` in `.env` and gracefully falls back to diagnostic brick colors when offline or unconfigured.
 ---
 
 ## BrickLink Studio & LDraw CAD Export (`ldraw_service.py`)
@@ -106,6 +108,7 @@ When `EXPORT_LDRAW = True` is enabled, the generator exports the finished brick 
 | **`ldraw_service.py`** | Standalone CAD export service called by `V2`. Exports the brick assembly as a collision-free LDraw (`.ldr`) file with layer-by-layer build steps for BrickLink Studio. |
 | **`ldraw_exports/`** | Output directory where generated `<model>.ldr` CAD files are saved. |
 | **`requirements.txt`** | Exact Python library versions needed to recreate the virtual environment. |
+| **`color_service.py`** | Optional AI coloring service called by `V2` (off by default). Uses free-tier Gemini Vision models to assign basic vertical LEGO color zones with automatic offline fallback. |
 
 ### Experiments & Early Prototypes
 | Path | Description |
@@ -127,4 +130,4 @@ When `EXPORT_LDRAW = True` is enabled, the generator exports the finished brick 
 
 ---
 
-*Disclaimer: LEGO® and BrickLink® are trademarks of the LEGO Group of Companies, which does not sponsor, authorize, or endorse this project.*
+*Disclaimer: LEGO® and BrickLink® are trademarks of the LEGO Group of Companies, and Google and Gemini are trademarks of Google LLC. None of these entities sponsor, authorize, or endorse this project.*
