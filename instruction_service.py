@@ -69,9 +69,9 @@ def generate_instruction_pdf(
         ax.text(5.5, 7.4, "Blueprint Color Key", fontsize=14, fontweight="bold", color="#1d3557")
         key_items = [
             ("#e2e2e2", "Previous Layer (Ghost Reference)"),
-            ("#ffe600", "Overhang Warning (<50% bottom support)"),
-            ("#00e5ff", "Hanging Brick (Clutch power from z + 1)"),
-            ("#ff00ff", "Floating Island (Disconnected from ground)"),
+            ("#ffe600", "Overhang Warning [O] (<50% bottom support)"),
+            ("#00e5ff", "Hanging Brick [H] (Clutch power from z + 1)"),
+            ("#ff00ff", "Floating Island [F] (Disconnected from ground)"),
         ]
         ky = 6.8
         for col, label in key_items:
@@ -151,14 +151,23 @@ def generate_instruction_pdf(
                     layer_warnings[b["status"]] += 1
                     layer_warning_types[b["status"]][b["name"]] += 1
 
+                    # Map status to a clear single-letter badge so alerts stay readable even when AI-colored
+                    status_badges = {
+                        "overhang": "O",
+                        "hanging":  "H",
+                        "floating": "F",
+                    }
+                    badge = status_badges.get(b["status"], "?")
+                    label_text = f"{b['name']} ({badge})"
+
                     # Label special-colored bricks directly on the blueprint
                     cx = sum(bx + ox + 0.5 for ox, _ in b["cells"]) / len(b["cells"])
                     cy = sum(by + oy + 0.5 for _, oy in b["cells"]) / len(b["cells"])
                     ax_grid.text(
-                        cx, cy, b["name"],
+                        cx, cy, label_text,
                         ha="center", va="center",
-                        fontsize=6.5, fontweight="bold", color="#111111",
-                        bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.72),
+                        fontsize=6.0, fontweight="bold", color="#111111",
+                        bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.78),
                         zorder=5,
                     )
 
@@ -211,9 +220,9 @@ def generate_instruction_pdf(
                 ax_side.text(0.5, sy - 0.015, "Layer Alerts", ha="center", fontsize=10, fontweight="bold", color="#b00020")
                 sy -= 0.055
                 alert_styles = [
-                    ("overhang", "#ffe600", "Overhang"),
-                    ("hanging",  "#00e5ff", "Hanging"),
-                    ("floating", "#ff00ff", "Floating"),
+                    ("overhang", "#ffe600", "Overhang [O]"),
+                    ("hanging",  "#00e5ff", "Hanging [H]"),
+                    ("floating", "#ff00ff", "Floating [F]"),
                 ]
                 for key, col, label in alert_styles:
                     if layer_warnings[key] > 0:
