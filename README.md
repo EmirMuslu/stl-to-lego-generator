@@ -57,6 +57,7 @@ HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D er
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
 EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
 AI_AUTO_COLOR = False         # Use Gemini Vision to assign realistic LEGO colors
+AI_COLOR_PROMPT = ""          # Optional style hint (max 50 words; prompted in CLI if empty)
 ```
 
 Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.

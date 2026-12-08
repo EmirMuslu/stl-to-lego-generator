@@ -26,6 +26,7 @@ HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D er
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
 EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
 AI_AUTO_COLOR = False         # Use Gemini Vision to assign realistic LEGO colors
+AI_COLOR_PROMPT = ""          # Optional style hint (max 50 words, e.g. "gold and black"; prompted in CLI if empty)
 # ========================================================
 
 # Master Brick Catalog: (name, shape_type, params, color)
@@ -549,6 +550,7 @@ def generate_lego_model(
     show_3d=True,
     verbose=True,
     ai_auto_color=AI_AUTO_COLOR,
+    ai_color_prompt=AI_COLOR_PROMPT,
 ):
     """
     Converts an STL mesh into a structurally validated LEGO brick assembly.
@@ -864,11 +866,16 @@ def generate_lego_model(
         else:
             print("  - Volume ratio (LEGO / STL):    N/A (non-watertight mesh)")
 
-# 5A. Optional AI Semantic Coloring (via color_service)
+    # 5A. Optional AI Semantic Coloring (via color_service)
     ai_color_plan = None
     if ai_auto_color:
         from color_service import apply_ai_colors
-        ai_color_plan = apply_ai_colors(instruction_bricks, matrix, os.path.basename(stl_path))
+        ai_color_plan = apply_ai_colors(
+            instruction_bricks,
+            matrix,
+            os.path.basename(stl_path),
+            custom_prompt=ai_color_prompt,
+        )
         if ai_color_plan is not None:
             for idx, ib in enumerate(instruction_bricks):
                 if "color_hex" in ib:
@@ -876,7 +883,7 @@ def generate_lego_model(
                     x, y, z, verts, _, status = all_bricks[idx]
                     all_bricks[idx] = (x, y, z, verts, ib["color_hex"], status)
 
-# 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
+    # 5B. Export Layer-by-Layer 2D Instruction Booklet (via instruction_service)
     pdf_path = None
     if export_instructions:
         pdf_path = generate_instruction_pdf(
@@ -949,6 +956,15 @@ def generate_lego_model(
 
 
 if __name__ == "__main__":
+    custom_color_prompt = AI_COLOR_PROMPT
+
+    if AI_AUTO_COLOR and not custom_color_prompt:
+        ans = input("Add custom AI color/style instructions? (y/N): ").strip().lower()
+        if ans in ("y", "yes"):
+            hint = input("Custom instructions (max 50 words): ").strip()
+            if hint:
+                custom_color_prompt = " ".join(hint.split()[:50])
+
     generate_lego_model(
         stl_file=STL_FILE,
         target_size=TARGET_SIZE,
@@ -965,4 +981,5 @@ if __name__ == "__main__":
         verbose=True,
         export_ldraw=EXPORT_LDRAW,
         ai_auto_color=AI_AUTO_COLOR,
+        ai_color_prompt=custom_color_prompt,
     )

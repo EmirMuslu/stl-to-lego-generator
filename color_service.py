@@ -5,10 +5,7 @@ import os
 import urllib.error
 import urllib.request
 
-#import matplotlib
-#matplotlib.use("Agg")
 from matplotlib.figure import Figure
-import matplotlib.pyplot as plt
 import numpy as np
 
 # Curated official LDraw / BrickLink color palette
@@ -32,8 +29,11 @@ LDRAW_PALETTE = {
     320: {"name": "Dark Red",            "hex": "#720e0f"},
 }
 
-# 100% Free-tier multimodal models (ordered from highest daily quota to strongest fallback)
-MODELS = [
+# Default active model (fast, highest free-tier quota)
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+# Other available multimodal models (kept for reference / future GUI selector)
+AVAILABLE_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3.8-flash",
@@ -75,12 +75,21 @@ def _render_voxel_snapshot(voxels: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def _query_gemini_palette(image_bytes: bytes, model_name: str, api_key: str) -> tuple[dict, str]:
+def _query_gemini_palette(
+    image_bytes: bytes,
+    model_name: str,
+    api_key: str,
+    custom_prompt: str = "",
+    models: list[str] | None = None,
+) -> tuple[dict, str]:
     palette_desc = ", ".join(f"{cid}: {info['name']}" for cid, info in LDRAW_PALETTE.items())
+    words = custom_prompt.strip().split()[:50]
+    custom_note = f" User styling instruction (follow closely): '{' '.join(words)}'." if words else ""
+
     prompt = (
         f"You are a LEGO Master Builder coloring a 3D voxelized sculpture converted from '{model_name}'. "
         "Look at the two 3D views and filename hint, identify what real-world object or character this is, "
-        "and assign realistic LEGO colors divided by vertical height bands (z_min_pct to z_max_pct from 0.0 bottom to 1.0 top). "
+        f"and assign realistic LEGO colors divided by vertical height bands (z_min_pct to z_max_pct from 0.0 bottom to 1.0 top).{custom_note} "
         f"You MUST ONLY pick ldraw_id values from this exact palette: [{palette_desc}]. "
         'Return ONLY valid JSON matching: '
         '{"subject": "short object name", "default_ldraw_id": 71, '
@@ -102,8 +111,9 @@ def _query_gemini_palette(image_bytes: bytes, model_name: str, api_key: str) -> 
         "generationConfig": {"responseMimeType": "application/json"},
     }).encode("utf-8")
 
-    last_err = "Unknown error"
-    for model in MODELS:
+    target_models = models if models is not None else [DEFAULT_MODEL]
+    errors = []
+    for model in target_models:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent?key={api_key}"
@@ -120,16 +130,23 @@ def _query_gemini_palette(image_bytes: bytes, model_name: str, api_key: str) -> 
                 text = body["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(text), model
         except urllib.error.HTTPError as e:
-            last_err = f"{model} ({e.code}): {e.read().decode('utf-8', errors='ignore')}"
+            err_msg = e.read().decode("utf-8", errors="ignore")
+            errors.append(f"{model} ({e.code}): {err_msg}")
             if e.code not in (404, 429, 503):
                 break
         except Exception as e:
-            last_err = f"{model}: {e}"
+            errors.append(f"{model}: {e}")
 
-    raise RuntimeError(f"Gemini color analysis failed: {last_err}")
+    raise RuntimeError(f"Gemini color analysis failed: {' | '.join(errors)}")
 
 
-def apply_ai_colors(bricks: list[dict], voxels: np.ndarray, stl_filename: str) -> dict | None:
+def apply_ai_colors(
+    bricks: list[dict],
+    voxels: np.ndarray,
+    stl_filename: str,
+    custom_prompt: str = "",
+    model: str | None = None,
+) -> dict | None:
     """
     Mutates each brick dict in-place with 'ldraw_color' and 'color_hex' using Gemini Vision.
     Returns the AI color plan summary dict, or None if skipped/unavailable.
@@ -140,9 +157,16 @@ def apply_ai_colors(bricks: list[dict], voxels: np.ndarray, stl_filename: str) -
         return None
 
     try:
-        print(f"[Color AI] Analyzing '{stl_filename}' with Gemini Vision...")
+        active_models = [model] if model else [DEFAULT_MODEL]
+        print(f"[Color AI] Analyzing '{stl_filename}' with {active_models[0]}...")
         snapshot = _render_voxel_snapshot(voxels)
-        plan, used_model = _query_gemini_palette(snapshot, stl_filename, api_key)
+        plan, used_model = _query_gemini_palette(
+            snapshot,
+            stl_filename,
+            api_key,
+            custom_prompt=custom_prompt,
+            models=active_models,
+        )
 
         max_z = max((b["z"] for b in bricks), default=1) or 1
         default_id = int(plan.get("default_ldraw_id", 71))
