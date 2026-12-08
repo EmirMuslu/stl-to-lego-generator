@@ -77,6 +77,7 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
 - **Shape Fidelity Metrics:** Samples 2,500 points on the original `.stl` surface to report Mean Surface Error (studs), 95th-percentile Hausdorff error (`HD95`), Overall Shape Fidelity (%), and watertight LEGO-to-STL Volume Ratio.
 - **Optional Hollow-Shell Interior Carving (`HOLLOW_INTERIOR`):** Applies 3D binary erosion (`scipy.ndimage.binary_erosion`) to carve out enclosed interior cores while preserving a structural outer shell (`WALL_THICKNESS`), cutting brick count and real-world part cost on dense models.
 * **Basic AI Semantic Auto-Coloring (`color_service.py` — Off by Default):** Optional lightweight vision pass powered by the **Gemini API** (using Flash-Lite / Flash vision models) to identify the 3D model and assign basic vertical LEGO color zones across `.ldr`, PDF, and 3D preview outputs. Disabled by default via `AI_AUTO_COLOR = False`; requires a local `GEMINI_API_KEY` in `.env` and gracefully falls back to diagnostic brick colors when offline or unconfigured.
+* **Automated Benchmarking & Trade-Off Analysis:** Evaluates multi-model generalization, resolution scaling (16–36 studs), baseline vs. rule-guided structural impact, and solid vs. hollow interior trade-offs with CSV export. 
 ---
 
 ## BrickLink Studio & LDraw CAD Export (`ldraw_service.py`)
@@ -110,6 +111,8 @@ When `EXPORT_LDRAW = True` is enabled, the generator exports the finished brick 
 | **`ldraw_exports/`** | Output directory where generated `<model>.ldr` CAD files are saved. |
 | **`requirements.txt`** | Exact Python library versions needed to recreate the virtual environment. |
 | **`color_service.py`** | Optional AI coloring service called by `V2` (off by default). Uses free-tier Gemini Vision models to assign basic vertical LEGO color zones with automatic offline fallback. |
+| **`benchmark.py`** | Automated multi-model and parameter trade-off benchmark runner outputting Markdown tables and `csv_output/benchmark_results.csv`. |
+| **`csv_output/`** | Generated benchmark metrics directory for trade-off tables and report charts. |
 
 ### Experiments & Early Prototypes
 | Path | Description |
