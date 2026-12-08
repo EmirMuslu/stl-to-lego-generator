@@ -82,18 +82,9 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
 
 ## BrickLink Studio & LDraw CAD Export (`ldraw_service.py`)
 
-When `EXPORT_LDRAW = True` is enabled, the generator exports the finished brick assembly as a standard **LDraw (`.ldr`)** 3D CAD file inside `ldraw_exports/<model>.ldr`—ready to open directly in **BrickLink Studio**, LeoCAD, or LDView with zero extra dependencies.
+When `EXPORT_LDRAW = True` is enabled, the generator exports the brick assembly as a standard **LDraw (`.ldr`)** CAD file inside `ldraw_exports/<model>.ldr`, mapping every brick in our catalog to its matching official LEGO part ID with calibrated grid origins, zero-collision alignment, and layer-by-layer (`Z`) step grouping. The screenshots below show an exported `.ldr` model opened inside **[BrickLink Studio](https://www.bricklink.com/v3/studio/main.page)** (official virtual LEGO building software owned by The LEGO Group) to verify 3D buildability and step instructions:
 
-### Key Capabilities
-- **Official Part & Grid Alignment:** Maps every brick in the assembly to its real-world LEGO part ID and calibrates corner brick origins and rotations so every stud snaps flush with zero overlap or collision warnings.
-- **Automatic Layer Step Grouping:** Splits the exported file by vertical layer (`Z`), so BrickLink Studio automatically recognizes the bottom-to-top build sequence.
-
-### What You Can Do in BrickLink Studio
-1. **Inspect in Interactive 3D:** Open `ldraw_exports/<model>.ldr` in [BrickLink Studio](https://www.bricklink.com/v3/studio/download.page) to rotate, zoom, and verify stud connections and collision-free fit in 3D.
-2. **Recolor the Entire Build:** Replace the generator's diagnostic size-based colors with any real LEGO palette—paint sections with the Paint tool, swap matching colors via **Select → By Color**, or press `Ctrl + A` to turn the model into a single display color (such as Light Bluish Gray or White).
-3. **Generate 3D Instructions & Renders:** Use Studio's **Instruction Maker** to lay out custom printable manuals from the exported layer steps, create photorealistic renders, or check real-world BrickLink part pricing and availability.
-
-| Interactive 3D CAD View & Recoloring | Auto-Generated 3D Step Instructions |
+| Interactive 3D CAD View (BrickLink Studio) | Auto-Generated 3D Step Instructions (BrickLink Studio) |
 | :---: | :---: |
 | ![BrickLink Studio 3D Model View](docs/images/brick_link.png) | ![BrickLink Studio Instruction Maker](docs/images/instructions_bricklink.png) |
 ---
