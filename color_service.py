@@ -116,16 +116,19 @@ def _query_gemini_palette(
     for model in target_models:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={api_key}"
+            f"{model}:generateContent"
         )
         req = urllib.request.Request(
             url,
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
                 text = body["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(text), model
@@ -191,5 +194,6 @@ def apply_ai_colors(
         plan["model_used"] = used_model
         return plan
     except Exception as exc:
-        print(f"[Color AI] Fallback to default colors ({exc})")
+        safe_err = str(exc).replace(api_key, "***")
+        print(f"[Color AI] Fallback to default colors ({safe_err})")
         return None
