@@ -4,18 +4,18 @@ from stl_lego_generatorV2 import MODELS_DIR, generate_lego_model
 
 # Optional placeholder list of .stl filenames inside stl_files/.
 BENCHMARK_MODELS = [
-    # "model_1.stl",
-    # "model_2.stl",
-    # "model_3.stl",
-    # "model_4.stl",
-    # "model_5.stl",
+    "horse_rig.stl",
+    "anubis-bust.stl",
+    "cup_p.stl",
+    "Trophy_2.stl",
+    "helmet_m.stl",
 ]
 
 # Reference models for single-model experiments. Replace None with model names like "model_1.stl"
 # - PRIMARY_MODEL: used for resolution scaling & rule impact comparison
 # - HOLLOW_TEST_MODEL: used for solid-vs-hollow shell comparison (ideally a thicker/volumetric mesh)
-PRIMARY_MODEL = None
-HOLLOW_TEST_MODEL = None
+PRIMARY_MODEL = "horse_rig.stl"
+HOLLOW_TEST_MODEL = "anubis-bust.stl"
 RESOLUTION_STEPS = [16, 24, 36]
 OUTPUT_DIR = "csv_output"
 
