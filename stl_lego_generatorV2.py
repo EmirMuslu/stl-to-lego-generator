@@ -11,6 +11,7 @@ from scipy.ndimage import binary_erosion
 
 from instruction_service import generate_instruction_pdf
 from ldraw_service import export_ldraw_model
+from variety_service import diversify_bricks as run_variety_pass
 
 # ================= DEFAULT CLI SETTINGS =================
 MODELS_DIR = "stl_files"      # Directory of .stl files
@@ -24,6 +25,9 @@ SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0-1.0) to treat an axis as 
 FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
 HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D erosion
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
+DIVERSIFY_BRICKS = False      # Rule 9: Swap same-size neighbours for a mix of sizes (real parts only)
+VARIETY_MAX_EXTRA = 0.10      # Max brick count growth allowed by Rule 9 (0.10 = +10%)
+VARIETY_SEED = 7              # Same seed = same result; change it for a different mix
 EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
 AI_AUTO_COLOR = False         # Use Gemini Vision to assign realistic LEGO colors
 AI_COLOR_PROMPT = ""          # Optional style hint (max 50 words, e.g. "gold and black"; prompted in CLI if empty)
@@ -551,6 +555,9 @@ def generate_lego_model(
     verbose=True,
     ai_auto_color=AI_AUTO_COLOR,
     ai_color_prompt=AI_COLOR_PROMPT,
+    diversify_bricks=DIVERSIFY_BRICKS,
+    variety_max_extra=VARIETY_MAX_EXTRA,
+    variety_seed=VARIETY_SEED,
 ):
     """
     Converts an STL mesh into a structurally validated LEGO brick assembly.
@@ -738,6 +745,15 @@ def generate_lego_model(
             raw_bricks, brick_id_grid, nx, ny, nz, EVEN_BRICKS, ODD_BRICKS
         )
 
+    # 4C. Optional Brick Variety Pass (Rule 9)
+    variety_stats = None
+    if diversify_bricks:
+        raw_bricks, variety_stats = run_variety_pass(
+            raw_bricks, (nx, ny, nz), EVEN_BRICKS, sym_x, sym_y,
+            max_extra=variety_max_extra, seed=variety_seed,
+        )
+        brick_id_grid = build_brick_id_grid(raw_bricks, nx, ny, nz)
+
     bom_counts = {name: 0 for name, _, _, _ in BRICK_CATALOG}
     for b in raw_bricks:
         bom_counts[b["name"]] += 1
@@ -853,6 +869,10 @@ def generate_lego_model(
         print(f"  - Overhang (<50% bottom):       {stability_counts['overhang']} [YELLOW]")
         print(f"  - Hanging  (clutch from z+1):   {stability_counts['hanging']} [CYAN]")
         print(f"  - Floating (detached island):   {stability_counts['floating']} [MAGENTA]")
+        if variety_stats:
+            print(f"  - Brick variety pass:           {variety_stats['swaps']} swaps, same-size contacts "
+                  f"{variety_stats['repeats_before']} -> {variety_stats['repeats_after']}, "
+                  f"bricks {variety_stats['bricks_before']} -> {variety_stats['bricks_after']}")
         print("\nBill of Materials:")
         for brick_type, count in bom_counts.items():
             pct = (100.0 * count / total_bricks) if total_bricks else 0.0
@@ -938,6 +958,7 @@ def generate_lego_model(
             "anchored_bricks": anchored_overhang_bricks,
             "stitched_patches": stitched_repairs,
         },
+        "variety": variety_stats,
         "avg_connections": avg_connections,
         "bridging_bricks": bridging_bricks,
         "bricks_above_base": bricks_above_base,
@@ -982,4 +1003,7 @@ if __name__ == "__main__":
         export_ldraw=EXPORT_LDRAW,
         ai_auto_color=AI_AUTO_COLOR,
         ai_color_prompt=custom_color_prompt,
+        diversify_bricks=DIVERSIFY_BRICKS,
+        variety_max_extra=VARIETY_MAX_EXTRA,
+        variety_seed=VARIETY_SEED,
     )

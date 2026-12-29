@@ -55,6 +55,9 @@ SYMMETRY_THRESHOLD = 0.95     # Min voxel overlap (0.0-1.0) to treat an axis as 
 FIX_FLOATING_BRICKS = True    # Rule 7: 3-stage floating repair (prune + anchor + seam-stitch)
 HOLLOW_INTERIOR = False       # Rule 8: Carve out unseen interior core via 3D erosion
 WALL_THICKNESS = 2            # Shell wall thickness in studs when HOLLOW_INTERIOR=True (2 recommended)
+DIVERSIFY_BRICKS = False      # Rule 9: Swap same-size neighbours for a mix of sizes
+VARIETY_MAX_EXTRA = 0.10      # Max brick count growth allowed by Rule 9 (0.10 = +10%)
+VARIETY_SEED = 7              # Same seed = same result
 EXPORT_LDRAW = True           # Export .ldr CAD file for BrickLink Studio / LeoCAD
 AI_AUTO_COLOR = False         # Use Gemini Vision to assign realistic LEGO colors
 AI_COLOR_PROMPT = ""          # Optional style hint (max 50 words; prompted in CLI if empty)
@@ -76,6 +79,7 @@ Drop any new `.stl` file into `stl_files/` and update `STL_FILE` to test it.
   3. *Post-BFS Seam-Stitching:* Dissolves any remaining floating bricks with grounded same-layer neighbors and re-packs the local patch across the seam to achieve 100% grounding without altering model geometry.
 - **Shape Fidelity Metrics:** Samples 2,500 points on the original `.stl` surface to report Mean Surface Error (studs), 95th-percentile Hausdorff error (`HD95`), Overall Shape Fidelity (%), and watertight LEGO-to-STL Volume Ratio.
 - **Optional Hollow-Shell Interior Carving (`HOLLOW_INTERIOR`):** Applies 3D binary erosion (`scipy.ndimage.binary_erosion`) to carve out enclosed interior cores while preserving a structural outer shell (`WALL_THICKNESS`), cutting brick count and real-world part cost on dense models.
+- **Optional Brick Variety Pass (`DIVERSIFY_BRICKS`, Off by Default):** Re-tiles touching same-size bricks with a mix of real catalog parts (e.g. `2x2 + 2x2` -> `2x3 + 1x2`) without changing the model shape or adding floating bricks, overhangs, or single-stud pivots.
 * **Basic AI Semantic Auto-Coloring (`color_service.py` — Off by Default):** Optional lightweight vision pass powered by the **Gemini API** (using Flash-Lite / Flash vision models) to identify the 3D model and assign basic vertical LEGO color zones across `.ldr`, PDF, and 3D preview outputs. Disabled by default via `AI_AUTO_COLOR = False`; requires a local `GEMINI_API_KEY` in `.env` and gracefully falls back to diagnostic brick colors when offline or unconfigured.
 * **Automated Benchmarking & Trade-Off Analysis:** Evaluates multi-model generalization, resolution scaling (16–36 studs), baseline vs. rule-guided structural impact, and solid vs. hollow interior trade-offs with CSV export. 
 ---
@@ -99,6 +103,7 @@ When `EXPORT_LDRAW = True` is enabled, the generator exports the brick assembly 
 | **`stl_files/`** | Input directory storing the `.stl` 3D models used by the generator. |
 | **`instruction_pdf/`** | Output directory where generated `<model>_instructions.pdf` build manuals are saved. |
 | **`ldraw_service.py`** | Standalone CAD export service called by `V2`. Exports the brick assembly as a collision-free LDraw (`.ldr`) file with layer-by-layer build steps for BrickLink Studio. |
+| **`variety_service.py`** | Optional brick variety pass called by `V2` (off by default). Breaks up same-size repeats using only existing catalog bricks. |
 | **`ldraw_exports/`** | Output directory where generated `<model>.ldr` CAD files are saved. |
 | **`requirements.txt`** | Exact Python library versions needed to recreate the virtual environment. |
 | **`color_service.py`** | Optional AI coloring service called by `V2` (off by default). Uses free-tier Gemini Vision models to assign basic vertical LEGO color zones with automatic offline fallback. |
